@@ -1,0 +1,70 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Lemonate",
+  "projectDescription": "A high-performance chess engine library written in Rust with UCI protocol support",
+  "theme": "aspen",
+  "primaryColor": "#F0B90B",
+  "lightColor": "#FFFFFF",
+  "darkColor": "#1A1A1A",
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get Started",
+        "pages": [
+          "introduction",
+          "installation",
+          "quickstart"
+        ]
+      },
+      {
+        "group": "Core Concepts",
+        "pages": [
+          "concepts/board-representation",
+          "concepts/move-generation",
+          "concepts/position-evaluation",
+          "concepts/search-algorithm"
+        ]
+      },
+      {
+        "group": "API Reference",
+        "pages": [
+          "api/board",
+          "api/search",
+          "api/uci-protocol",
+          "api/types"
+        ]
+      },
+      {
+        "group": "Advanced",
+        "pages": [
+          "advanced/performance-tuning",
+          "advanced/opening-books",
+          "advanced/integration-guide"
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "UCI protocol support for chess GUIs",
+    "Advanced search with alpha-beta pruning and move ordering",
+    "Multi-factor position evaluation system",
+    "Bitboard-based board representation",
+    "Transposition tables and killer move heuristics",
+    "Opening book support (Polyglot format)",
+    "Optimized for modern CPUs (BMI2, POPCNT)"
+  ],
+  "publicApiSurface": [
+    "Board::new()",
+    "Board::from_fen()",
+    "Board::generate_legal_moves()",
+    "Board::make_move()",
+    "SearchEngine::new()",
+    "SearchEngine::search()",
+    "UciEngine::new()",
+    "Evaluator::evaluate()",
+    "TranspositionTable",
+    "Move",
+    "SearchResult",
+    "SearchLimits"
+  ]
+}
