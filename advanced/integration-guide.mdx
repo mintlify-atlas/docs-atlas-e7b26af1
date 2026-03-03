@@ -1,0 +1,607 @@
+---
+title: "Integration Guide"
+description: "Embed Lemonate in applications, connect to chess GUIs, and extend functionality"
+---
+
+## Using Lemonate as a Library
+
+Lemonate is designed to be embedded as a library dependency in Rust applications.
+
+### Adding the Dependency
+
+Add to your `Cargo.toml`:
+
+```toml
+[dependencies]
+lemonate = { path = "../lemonate" }  # Local path
+# or from a git repository:
+# lemonate = { git = "https://github.com/yourusername/lemonate" }
+```
+
+### Basic Library Usage
+
+```rust
+use lemonate::board::Board;
+use lemonate::search::{SearchEngine, SearchLimits};
+
+fn main() {
+    // Create a board
+    let mut board = Board::starting_position();
+    board.enable_history();
+    
+    // Create a search engine
+    let mut engine = SearchEngine::new();
+    
+    // Search the position
+    let result = engine.search(&board, SearchLimits::depth(10));
+    
+    if let Some(mv) = result.best_move {
+        println!("Best move: {:?}", mv);
+        println!("Score: {} centipawns", result.score);
+        board.make_move(mv);
+    }
+}
+```
+
+## UCI Protocol Integration
+
+The Universal Chess Interface (UCI) allows Lemonate to communicate with chess GUIs like Arena, Cutechess, and power Lichess bots.
+
+### UCI Architecture
+
+From `src/uci/mod.rs:1-14`:
+
+```rust
+//! UCI Protocol Implementation
+//!
+//! Provides UCI (Universal Chess Interface) support for communication with
+//! chess GUIs like Arena, Cutechess, and Lichess bots.
+
+mod handler;
+mod protocol;
+
+pub use handler::UciEngine;
+pub use protocol::{
+    format_bestmove, format_info, format_uci_id, move_to_uci, 
+    parse_command, parse_uci_move, GoParams, UciCommand,
+};
+```
+
+### Running a UCI Engine
+
+```rust
+use lemonate::uci::UciEngine;
+
+fn main() {
+    let mut engine = UciEngine::new();
+    engine.run();  // Enters UCI command loop
+}
+```
+
+The engine will:
+1. Read commands from stdin
+2. Process position updates and search requests
+3. Write responses to stdout
+4. Continue until receiving `quit` command
+
+### UCI Engine Implementation
+
+From `src/uci/handler.rs:17-38`:
+
+```rust
+pub struct UciEngine {
+    /// Current board position.
+    board: Board,
+    /// Search engine.
+    engine: SearchEngine,
+    /// Debug mode.
+    debug: bool,
+}
+
+impl UciEngine {
+    pub fn new() -> Self {
+        let mut board = Board::starting_position();
+        board.enable_history();
+
+        Self {
+            board,
+            engine: SearchEngine::new(),
+            debug: false,
+        }
+    }
+}
+```
+
+## Chess GUI Integration
+
+### Arena Chess GUI
+
+<Steps>
+  <Step title="Build the engine">
+    ```bash
+    cargo build --release
+    ```
+  </Step>
+  <Step title="Add to Arena">
+    In Arena: Engines → Install New Engine → Browse to `target/release/lemonate` (or `lemonate.exe` on Windows)
+  </Step>
+  <Step title="Configure hash size">
+    Engines → Manage → Select Lemonate → Details → Set Hash to 256-1024 MB
+  </Step>
+  <Step title="Start playing">
+    Select Lemonate as one of the players and start a new game
+  </Step>
+</Steps>
+
+### Cutechess CLI
+
+Run engine matches from the command line:
+
+```bash
+# Single game
+cutechess-cli \
+  -engine name=Lemonate cmd=./target/release/lemonate \
+  -engine name=Stockfish cmd=/usr/bin/stockfish \
+  -each tc=40/60 -rounds 1
+
+# Tournament with multiple games
+cutechess-cli \
+  -engine name=Lemonate cmd=./target/release/lemonate \
+  -engine name=OtherEngine cmd=./other-engine \
+  -each tc=5+0.05 -rounds 100 -repeat -pgnout games.pgn
+```
+
+### Lichess Bot Integration
+
+<CodeGroup>
+```python lichess-bot
+# Using lichess-bot Python framework
+import chess
+import subprocess
+
+class LemonateEngine:
+    def __init__(self):
+        self.process = subprocess.Popen(
+            ['./lemonate'],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            bufsize=1
+        )
+        self._send('uci')
+        self._wait_for('uciok')
+        self._send('setoption name Hash value 512')
+        self._send('isready')
+        self._wait_for('readyok')
+    
+    def _send(self, command):
+        self.process.stdin.write(command + '\n')
+        self.process.stdin.flush()
+    
+    def _wait_for(self, expected):
+        while True:
+            line = self.process.stdout.readline().strip()
+            if expected in line:
+                return line
+    
+    def search(self, board, time_limit):
+        self._send(f'position fen {board.fen()}')
+        self._send(f'go movetime {time_limit}')
+        
+        while True:
+            line = self._wait_for('bestmove')
+            if line.startswith('bestmove'):
+                move_uci = line.split()[1]
+                return chess.Move.from_uci(move_uci)
+```
+
+```toml config.yml
+# lichess-bot config
+engine:
+  name: "lemonate"
+  protocol: "uci"
+  ponder: false
+  uci_options:
+    Hash: 512
+  variants:
+    chess: "./target/release/lemonate"
+```
+</CodeGroup>
+
+## Custom Evaluation Functions
+
+While Lemonate has built-in evaluation, you can extend it for domain-specific use cases:
+
+### Position Evaluation Example
+
+```rust
+use lemonate::board::Board;
+use lemonate::types::{Color, PieceType};
+
+/// Custom evaluator with king safety bonus
+struct CustomEvaluator;
+
+impl CustomEvaluator {
+    fn evaluate(&self, board: &Board) -> i32 {
+        let mut score = 0;
+        
+        // Material
+        score += self.count_material(board, Color::White);
+        score -= self.count_material(board, Color::Black);
+        
+        // King safety bonus
+        score += self.king_safety(board, Color::White);
+        score -= self.king_safety(board, Color::Black);
+        
+        // Return from white's perspective
+        if board.side_to_move() == Color::White {
+            score
+        } else {
+            -score
+        }
+    }
+    
+    fn count_material(&self, board: &Board, color: Color) -> i32 {
+        let mut material = 0;
+        material += board.piece_bitboard(color, PieceType::Pawn).count() as i32 * 100;
+        material += board.piece_bitboard(color, PieceType::Knight).count() as i32 * 320;
+        material += board.piece_bitboard(color, PieceType::Bishop).count() as i32 * 330;
+        material += board.piece_bitboard(color, PieceType::Rook).count() as i32 * 500;
+        material += board.piece_bitboard(color, PieceType::Queen).count() as i32 * 900;
+        material
+    }
+    
+    fn king_safety(&self, board: &Board, color: Color) -> i32 {
+        let mut safety = 0;
+        
+        let king_bb = board.piece_bitboard(color, PieceType::King);
+        if let Some(king_sq) = king_bb.first_square() {
+            let rank = king_sq.rank();
+            
+            // Bonus for king on back rank (castled position)
+            if (color == Color::White && rank == 0) 
+                || (color == Color::Black && rank == 7) {
+                safety += 20;
+                
+                // Additional bonus for pawns in front of king
+                let pawn_bb = board.piece_bitboard(color, PieceType::Pawn);
+                let file = king_sq.file();
+                
+                for f in (file.saturating_sub(1))..=(file + 1).min(7) {
+                    let pawn_rank = if color == Color::White { 1 } else { 6 };
+                    let sq = lemonate::types::Square::from_coords(f, pawn_rank);
+                    if pawn_bb.is_set(sq) {
+                        safety += 10;
+                    }
+                }
+            }
+        }
+        
+        safety
+    }
+}
+
+fn main() {
+    let board = Board::starting_position();
+    let evaluator = CustomEvaluator;
+    let score = evaluator.evaluate(&board);
+    println!("Position evaluation: {}", score);
+}
+```
+
+<Warning>
+Custom evaluators are not integrated into the search engine directly. For production use, you would need to modify the search engine to call your custom evaluation function.
+</Warning>
+
+## Custom Search Limits
+
+Lemonate provides flexible search limit configurations:
+
+### Time Controls
+
+```rust
+use lemonate::search::SearchLimits;
+
+// Fixed depth
+let limits = SearchLimits::depth(12);
+
+// Fixed time per move
+let limits = SearchLimits::movetime(5000);  // 5 seconds
+
+// Game clock (time remaining, increment, moves to go)
+let limits = SearchLimits::game_clock(
+    180_000,  // 3 minutes remaining
+    2_000,    // 2 second increment
+    Some(20)  // 20 moves until time control
+);
+
+// Infinite search (use with stop command)
+let limits = SearchLimits::infinite();
+
+// Combined limits
+let limits = SearchLimits::depth(15)
+    .with_nodes(10_000_000)         // Stop after 10M nodes
+    .with_time_limit(30_000);        // Or 30 seconds
+```
+
+### Search Limit Builder Pattern
+
+From `src/uci/handler.rs:162-218`:
+
+```rust
+fn go_params_to_limits(&self, params: &GoParams) -> SearchLimits {
+    // Infinite search
+    if params.infinite {
+        let mut limits = SearchLimits::infinite();
+        if let Some(depth) = params.depth {
+            limits = limits.with_depth(depth);
+        }
+        if let Some(nodes) = params.nodes {
+            limits = limits.with_nodes(nodes);
+        }
+        return limits;
+    }
+
+    // Fixed depth
+    if let Some(depth) = params.depth {
+        let mut limits = SearchLimits::depth(depth);
+        if let Some(nodes) = params.nodes {
+            limits = limits.with_nodes(nodes);
+        }
+        return limits;
+    }
+
+    // Fixed time
+    if let Some(movetime) = params.movetime {
+        let mut limits = SearchLimits::movetime(movetime);
+        if let Some(nodes) = params.nodes {
+            limits = limits.with_nodes(nodes);
+        }
+        return limits;
+    }
+
+    // Game clock
+    let side = self.board.side_to_move();
+    let (remaining, increment) = match side {
+        Color::White => (params.wtime, params.winc),
+        Color::Black => (params.btime, params.binc),
+    };
+
+    if let Some(time) = remaining {
+        let mut limits = SearchLimits::game_clock(
+            time,
+            increment.unwrap_or(0),
+            params.movestogo,
+        );
+        if let Some(depth) = params.depth {
+            limits = limits.with_depth(depth);
+        }
+        if let Some(nodes) = params.nodes {
+            limits = limits.with_nodes(nodes);
+        }
+        return limits;
+    }
+
+    // Fallback to infinite
+    SearchLimits::infinite()
+}
+```
+
+## Integration Patterns
+
+### Pattern 1: Analysis Tool
+
+```rust
+use lemonate::board::Board;
+use lemonate::search::{SearchEngine, SearchLimits};
+use std::io::{self, BufRead};
+
+fn main() {
+    let mut engine = SearchEngine::new();
+    engine.set_hash_size(512);
+    
+    println!("Enter FEN positions (empty line to quit):");
+    
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let line = line.unwrap();
+        if line.trim().is_empty() {
+            break;
+        }
+        
+        match Board::from_fen(&line) {
+            Ok(board) => {
+                let result = engine.search(&board, SearchLimits::depth(12));
+                
+                if let Some(mv) = result.best_move {
+                    println!("Best: {:?}, Score: {}", mv, result.score);
+                    println!("PV: {:?}", result.pv);
+                } else {
+                    println!("No legal moves");
+                }
+            }
+            Err(e) => println!("Invalid FEN: {}", e),
+        }
+    }
+}
+```
+
+### Pattern 2: Self-Play
+
+```rust
+use lemonate::board::Board;
+use lemonate::search::{SearchEngine, SearchLimits};
+
+fn main() {
+    let mut white = SearchEngine::new();
+    let mut black = SearchEngine::new();
+    
+    white.set_hash_size(256);
+    black.set_hash_size(256);
+    
+    let mut board = Board::starting_position();
+    board.enable_history();
+    
+    let mut move_count = 0;
+    
+    while !board.is_game_over() && move_count < 100 {
+        let engine = if board.side_to_move() == lemonate::types::Color::White {
+            &mut white
+        } else {
+            &mut black
+        };
+        
+        let result = engine.search(&board, SearchLimits::depth(8));
+        
+        if let Some(mv) = result.best_move {
+            println!("Move {}: {:?}", move_count + 1, mv);
+            board.make_move(mv);
+            move_count += 1;
+        } else {
+            break;
+        }
+    }
+    
+    println!("Game over after {} moves", move_count);
+}
+```
+
+### Pattern 3: Position Search
+
+From `examples/trace_search.rs:1-71`:
+
+```rust
+use lemonate::board::Board;
+use lemonate::search::{SearchEngine, SearchLimits};
+
+fn main() {
+    // Position after 1.e4 e6 2.d4 (black to move)
+    let fen = "rnbqkbnr/pppp1ppp/4p3/8/3PP3/8/PPP2PPP/RNBQKBNR b KQkq - 0 2";
+    let mut board = Board::from_fen(fen).expect("Failed to parse FEN");
+    board.enable_history();
+
+    println!("Testing position after 1.e4 e6 2.d4 (Black to move)");
+    println!("Searching at depth 8...\n");
+    
+    let mut engine = SearchEngine::new();
+    let result = engine.search(&board, SearchLimits::depth(8));
+    
+    if let Some(mv) = result.best_move {
+        let from = format!("{}{}", 
+            (b'a' + mv.from.file()) as char, 
+            (b'1' + mv.from.rank()) as char
+        );
+        let to = format!("{}{}", 
+            (b'a' + mv.to.file()) as char, 
+            (b'1' + mv.to.rank()) as char
+        );
+        println!("Best move: {}{}", from, to);
+        println!("Score: {}", result.score);
+        println!("PV: {:?}", result.pv.iter().map(|m| {
+            format!("{}{}{}{}", 
+                (b'a' + m.from.file()) as char, 
+                (b'1' + m.from.rank()) as char,
+                (b'a' + m.to.file()) as char, 
+                (b'1' + m.to.rank()) as char
+            )
+        }).collect::<Vec<_>>());
+    }
+}
+```
+
+## Advanced: Multi-threaded Analysis
+
+```rust
+use lemonate::board::Board;
+use lemonate::search::{SearchEngine, SearchLimits};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn analyze_positions(fens: Vec<String>) -> Vec<(String, i32)> {
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let mut handles = vec![];
+    
+    for fen in fens {
+        let results = Arc::clone(&results);
+        
+        let handle = thread::spawn(move || {
+            let board = Board::from_fen(&fen).unwrap();
+            let mut engine = SearchEngine::new();
+            let result = engine.search(&board, SearchLimits::depth(10));
+            
+            results.lock().unwrap().push((fen, result.score));
+        });
+        
+        handles.push(handle);
+    }
+    
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    
+    Arc::try_unwrap(results).unwrap().into_inner().unwrap()
+}
+
+fn main() {
+    let positions = vec![
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1".to_string(),
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1".to_string(),
+        // Add more positions...
+    ];
+    
+    let results = analyze_positions(positions);
+    
+    for (fen, score) in results {
+        println!("{}: {}", fen, score);
+    }
+}
+```
+
+<Tip>
+Each thread creates its own `SearchEngine` instance to avoid shared state. The transposition table is per-engine.
+</Tip>
+
+## WebAssembly Integration
+
+For browser-based chess applications:
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+```
+
+```rust
+use wasm_bindgen::prelude::*;
+use lemonate::board::Board;
+use lemonate::search::{SearchEngine, SearchLimits};
+
+#[wasm_bindgen]
+pub struct WasmEngine {
+    engine: SearchEngine,
+}
+
+#[wasm_bindgen]
+impl WasmEngine {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            engine: SearchEngine::new(),
+        }
+    }
+    
+    pub fn search(&mut self, fen: &str, depth: u8) -> String {
+        let board = Board::from_fen(fen).unwrap();
+        let result = self.engine.search(&board, SearchLimits::depth(depth));
+        
+        format!("{:?}", result.best_move)
+    }
+}
+```
+
+<Warning>
+WebAssembly support requires additional configuration and may have performance limitations compared to native builds.
+</Warning>

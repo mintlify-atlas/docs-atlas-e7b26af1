@@ -1,0 +1,106 @@
+---
+title: Introduction
+description: Lemonate is a high-performance chess engine library written in Rust with UCI protocol support, advanced search algorithms, and comprehensive evaluation functions.
+---
+
+# Welcome to Lemonate
+
+Lemonate is a modern, high-performance chess engine library written in Rust. Built for speed and accuracy, Lemonate provides both a powerful library API for integration into chess applications and a complete UCI-compatible engine for use with popular chess GUIs.
+
+## Key Features
+
+<CardGroup cols={2}>
+  <Card title="UCI Protocol Support" icon="plug">
+    Full Universal Chess Interface (UCI) protocol implementation for seamless integration with chess GUIs like Arena, Cutechess, and Lichess bots.
+  </Card>
+  
+  <Card title="Advanced Search" icon="magnifying-glass">
+    Negamax search with alpha-beta pruning, iterative deepening, aspiration windows, null move pruning, late move reductions, and quiescence search.
+  </Card>
+  
+  <Card title="Bitboard Representation" icon="chess-board">
+    Efficient bitboard-based board representation with magic bitboards for fast move generation and position evaluation.
+  </Card>
+  
+  <Card title="Multi-Factor Evaluation" icon="scale-balanced">
+    Sophisticated evaluation function considering material, piece-square tables, pawn structure, king safety, and mobility.
+  </Card>
+  
+  <Card title="Transposition Tables" icon="table">
+    Hash-based transposition table with configurable size for position caching and search optimization.
+  </Card>
+  
+  <Card title="Opening Book Support" icon="book">
+    Polyglot opening book support with multiple selection strategies (weighted random, best move, uniform random).
+  </Card>
+  
+  <Card title="CPU Optimizations" icon="microchip">
+    Optimized for modern CPUs with BMI2 and POPCNT instruction support for maximum performance.
+  </Card>
+  
+  <Card title="Pure Rust" icon="rust">
+    Written entirely in Rust 2024 edition for memory safety, performance, and modern development practices.
+  </Card>
+</CardGroup>
+
+## What Makes Lemonate Unique
+
+**Performance First**: Lemonate is designed from the ground up for speed. With aggressive compiler optimizations (LTO, single codegen unit, native CPU targeting), bitboard representation, and hardware-accelerated bit manipulation instructions, Lemonate delivers competitive performance for both library use and standalone engine operation.
+
+**Modern Search Techniques**: The search engine implements state-of-the-art algorithms including:
+- **Iterative deepening** with aspiration windows for efficient depth exploration
+- **Null move pruning** to skip unpromising branches
+- **Late move reductions** (LMR) for faster deep searches
+- **Quiescence search** to avoid the horizon effect
+- **Move ordering** with hash moves, MVV-LVA, killer moves, and history heuristics
+
+**Comprehensive Evaluation**: The evaluation function goes beyond simple material counting with:
+- Piece-square tables for positional awareness
+- Pawn structure analysis (doubled, isolated, passed pawns)
+- King safety evaluation
+- Mobility scoring
+- Game phase detection (opening, middlegame, endgame)
+
+**Flexible Integration**: Use Lemonate as a library in your Rust chess application or run it as a standalone UCI engine. The API is designed to be simple and intuitive while providing full control over search parameters and engine configuration.
+
+## Get Started
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Add Lemonate to your project with Cargo and configure build optimizations.
+  </Card>
+  
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Learn the basics with simple examples of board setup, search, and UCI integration.
+  </Card>
+</CardGroup>
+
+## Example Usage
+
+Here's a taste of what you can do with Lemonate:
+
+```rust
+use lemonate::{Board, SearchEngine, SearchLimits};
+
+fn main() {
+    // Create a board from the starting position
+    let board = Board::starting_position();
+    
+    // Create a search engine
+    let mut engine = SearchEngine::new();
+    
+    // Search to depth 10
+    let result = engine.search(&board, SearchLimits::depth(10));
+    
+    // Get the best move
+    if let Some(best_move) = result.best_move {
+        println!("Best move: {:?}", best_move);
+        println!("Score: {}", result.score);
+        println!("Nodes searched: {}", result.stats.nodes);
+    }
+}
+```
+
+## Next Steps
+
+Ready to dive in? Start with the [Installation](/installation) guide to add Lemonate to your project, or jump straight to the [Quick Start](/quickstart) to see it in action.

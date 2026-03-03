@@ -1,0 +1,617 @@
+---
+title: "Search Algorithm"
+description: "Deep dive into Lemonate's negamax search with alpha-beta pruning and modern enhancements"
+icon: "magnifying-glass"
+---
+
+## Overview
+
+Lemonate uses **negamax with alpha-beta pruning** enhanced with modern techniques for competitive play:
+
+- Iterative deepening
+- Transposition tables
+- Move ordering (hash move, MVV-LVA, killer moves, history heuristic)
+- Null move pruning
+- Late move reductions
+- Futility pruning
+- Quiescence search
+- Time management
+
+## Architecture
+
+```text ~/workspace/source/src/search/mod.rs
+SearchEngine
+├── iterative_deepening()     - Main entry point, searches depth 1, 2, 3...
+│   └── negamax()             - Core recursive search with alpha-beta
+│       ├── probe TT          - Check transposition table
+│       ├── null_move_prune() - Try null move for early cutoff
+│       ├── MoveOrderer       - Order moves for best cutoffs
+│       │   ├── Hash move
+│       │   ├── MVV-LVA captures
+│       │   ├── Killer moves
+│       │   └── History heuristic
+│       ├── Late Move Reductions
+│       ├── Futility Pruning
+│       └── quiescence()      - Extend captures at leaf nodes
+│           └── Stand pat + capture search
+├── TranspositionTable        - Hash table of searched positions
+├── KillerMoveTable           - Quiet moves causing cutoffs by ply
+├── HistoryTable              - Success tracking for quiet moves
+└── TimeManager               - Time allocation and termination
+```
+
+## Search Constants
+
+```rust ~/workspace/source/src/search/mod.rs
+/// Mate score constant (high value indicating checkmate).
+pub const MATE_SCORE: i32 = 100_000;
+
+/// Value representing infinity for alpha-beta bounds.
+pub const INFINITY: i32 = MATE_SCORE + 1000;
+
+/// Maximum search depth.
+pub const MAX_DEPTH: u8 = 128;
+
+/// Null move reduction depth.
+pub const NULL_MOVE_REDUCTION: i32 = 3;
+
+/// Late move reduction thresholds.
+pub const LMR_FULL_DEPTH_MOVES: usize = 4;
+pub const LMR_REDUCTION_LIMIT: i32 = 3;
+
+/// Futility pruning base margin (per depth).
+pub const FUTILITY_MARGIN_BASE: i32 = 150;
+```
+
+## Iterative Deepening
+
+The search starts at depth 1 and progressively increases:
+
+```rust ~/workspace/source/src/search/mod.rs
+fn iterative_deepening(&mut self, board: &Board, max_depth: Option<u8>) -> SearchResult {
+    let mut result = SearchResult::default();
+    let mut board = board.clone();
+    board.enable_history();
+
+    let max_depth = max_depth.unwrap_or(MAX_DEPTH);
+
+    for depth in 1..=max_depth {
+        // Check if we should stop before starting new iteration
+        if depth > 1 && !self.time_manager.can_start_iteration() {
+            break;
+        }
+
+        self.stats.depth = depth;
+
+        // Initialize PV table for this depth
+        self.pv_table = vec![Vec::new(); depth as usize + 1];
+
+        // Search at this depth
+        let score = self.negamax(&mut board, depth as i32, -INFINITY, INFINITY, 0);
+        let best_move = if !self.pv_table.is_empty() && !self.pv_table[0].is_empty() {
+            Some(self.pv_table[0][0])
+        } else {
+            self.get_hash_move(board.position_hash())
+        };
+
+        // Check if search was stopped
+        if self.should_stop() && depth > 1 {
+            break;
+        }
+
+        // Update result with this iteration's findings
+        result.score = score;
+        result.depth = depth;
+        result.best_move = best_move;
+        result.pv = self.pv_table[0].clone();
+        result.stats = self.stats.clone();
+    }
+
+    result
+}
+```
+
+<Info>
+Iterative deepening may seem wasteful, but it enables better move ordering and provides anytime results.
+</Info>
+
+## Negamax with Alpha-Beta
+
+The core search function:
+
+```rust ~/workspace/source/src/search/mod.rs
+fn negamax(
+    &mut self,
+    board: &mut Board,
+    depth: i32,
+    mut alpha: i32,
+    beta: i32,
+    ply: u8,
+) -> i32 {
+    // Save original alpha for TT entry type determination
+    let original_alpha = alpha;
+
+    // Check for time limit periodically
+    if self.stats.nodes & 2047 == 0 && self.should_stop() {
+        return 0;
+    }
+
+    // Leaf node - use quiescence search
+    if depth <= 0 {
+        return self.quiescence(board, alpha, beta, ply);
+    }
+
+    self.stats.nodes += 1;
+
+    let hash = board.position_hash();
+    let is_pv = beta - alpha > 1;
+
+    // TT probing - get hash move and potentially cutoff
+    let mut hash_move: Option<Move> = None;
+    if let Some(entry) = self.tt.probe(hash) {
+        self.stats.tt_hits += 1;
+        hash_move = entry.best_move;
+
+        if !is_pv && entry.depth >= depth as u8 {
+            if let Some(score) = entry.get_score(alpha, beta) {
+                self.stats.tt_cutoffs += 1;
+                let adjusted = TranspositionTable::adjust_score_for_retrieval(score, ply);
+                return adjusted;
+            }
+        }
+    }
+
+    // Generate legal moves
+    let moves = board.generate_legal_moves();
+
+    // Check for checkmate or stalemate
+    if moves.is_empty() {
+        return if board.is_in_check() {
+            -MATE_SCORE + ply as i32  // Checkmate
+        } else {
+            0  // Stalemate
+        };
+    }
+
+    // Static evaluation for pruning decisions
+    let static_eval = self.evaluator.evaluate(board);
+    let in_check = board.is_in_check();
+
+    // Null move pruning
+    if !is_pv && !in_check && depth >= NULL_MOVE_MIN_DEPTH && static_eval >= beta {
+        if let Some(score) = self.null_move_prune(board, depth, beta, ply) {
+            return score;
+        }
+    }
+
+    // Create move orderer
+    let mut orderer = MoveOrderer::new(
+        board,
+        moves,
+        hash_move,
+        &self.killers,
+        &self.history,
+        ply,
+    );
+
+    let mut best_score = -INFINITY;
+    let mut best_move = None;
+    let mut move_count = 0;
+
+    // Search moves
+    while let Some(mv) = orderer.next() {
+        move_count += 1;
+        let is_tactical = self.is_tactical(&mv);
+
+        board.make_move(mv);
+
+        // Late move reductions
+        let reduction = if move_count > LMR_FULL_DEPTH_MOVES
+            && depth >= LMR_REDUCTION_LIMIT
+            && !is_tactical
+            && !in_check
+            && !board.is_in_check()
+        {
+            self.late_move_reduction(depth, move_count, &mv)
+        } else {
+            0
+        };
+
+        let score = if reduction > 0 {
+            -self.negamax(board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1)
+        } else {
+            -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+        };
+
+        board.unmake_move();
+
+        if score > best_score {
+            best_score = score;
+            best_move = Some(mv);
+
+            if score > alpha {
+                alpha = score;
+
+                if score >= beta {
+                    self.stats.beta_cutoffs += 1;
+                    // Store in TT
+                    let stored_score = TranspositionTable::adjust_score_for_storage(score, ply);
+                    self.tt.store(hash, stored_score, depth as u8, EntryType::LowerBound, Some(mv));
+                    return score;
+                }
+            }
+        }
+    }
+
+    // Store result in transposition table
+    let entry_type = if best_score <= original_alpha {
+        EntryType::UpperBound
+    } else {
+        EntryType::Exact
+    };
+
+    let stored_score = TranspositionTable::adjust_score_for_storage(best_score, ply);
+    self.tt.store(hash, stored_score, depth as u8, entry_type, best_move);
+
+    best_score
+}
+```
+
+## Move Ordering
+
+Move ordering is critical for alpha-beta efficiency:
+
+```rust ~/workspace/source/src/search/move_ordering.rs
+pub mod scores {
+    pub const HASH_MOVE: i32 = 100_000_000;
+    pub const GOOD_CAPTURE: i32 = 50_000_000;
+    pub const KILLER_PRIMARY: i32 = 40_000_000;
+    pub const KILLER_SECONDARY: i32 = 39_000_000;
+    pub const COUNTER_MOVE: i32 = 38_000_000;
+    pub const QUIET_BASE: i32 = 0;
+    pub const BAD_CAPTURE: i32 = -50_000_000;
+}
+
+fn score_moves(&mut self, board: &Board) {
+    let color = board.side_to_move();
+
+    for scored_move in &mut self.moves {
+        let mv = &scored_move.mv;
+
+        // Hash move gets highest priority
+        if let Some(hash_mv) = &self.hash_move {
+            if mv == hash_mv {
+                scored_move.score = scores::HASH_MOVE;
+                continue;
+            }
+        }
+
+        // Captures are scored by SEE or MVV-LVA
+        if mv.captured.is_some() {
+            let see_score = see(board, mv);
+            if see_score >= 0 {
+                scored_move.score = scores::GOOD_CAPTURE + mvv_lva_score(mv.piece.piece_type, mv.captured.unwrap().piece_type);
+            } else {
+                scored_move.score = scores::BAD_CAPTURE + see_score;
+            }
+            continue;
+        }
+
+        // Killer moves get priority for quiet moves
+        if let Some(slot) = self.killers.is_killer(self.ply, mv) {
+            scored_move.score = if slot == 0 {
+                scores::KILLER_PRIMARY
+            } else {
+                scores::KILLER_SECONDARY
+            };
+            continue;
+        }
+
+        // Quiet moves use history heuristic
+        scored_move.score = scores::QUIET_BASE + self.history.get(color, mv);
+    }
+}
+```
+
+### MVV-LVA (Most Valuable Victim - Least Valuable Aggressor)
+
+```rust ~/workspace/source/src/search/move_ordering.rs
+pub const MVV_LVA: [[i32; 6]; 6] = [
+    // Victim:    P    N    B    R    Q    K
+    /* P */ [105, 205, 305, 405, 505, 605],
+    /* N */ [104, 204, 304, 404, 504, 604],
+    /* B */ [103, 203, 303, 403, 503, 603],
+    /* R */ [102, 202, 302, 402, 502, 602],
+    /* Q */ [101, 201, 301, 401, 501, 601],
+    /* K */ [100, 200, 300, 400, 500, 600],
+];
+```
+
+<Note>
+MVV-LVA prioritizes capturing valuable pieces with cheap pieces (pawn takes queen scores higher than queen takes pawn).
+</Note>
+
+## Transposition Table
+
+The TT stores previously searched positions:
+
+```rust ~/workspace/source/src/search/transposition.rs
+#[derive(Clone, Copy, Debug)]
+pub struct TranspositionEntry {
+    pub hash: u64,
+    pub score: i32,
+    pub depth: u8,
+    pub entry_type: EntryType,
+    pub best_move: Option<Move>,
+    pub age: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryType {
+    Exact,       // Score is exact (PV node)
+    LowerBound,  // Score is a lower bound (failed high, beta cutoff)
+    UpperBound,  // Score is an upper bound (failed low)
+}
+
+pub fn store(
+    &mut self,
+    hash: u64,
+    score: i32,
+    depth: u8,
+    entry_type: EntryType,
+    best_move: Option<Move>,
+) {
+    let index = self.index(hash);
+    let existing = &self.entries[index];
+
+    let should_replace = existing.is_empty()
+        || existing.hash != hash
+        || existing.age != self.current_age
+        || depth >= existing.depth;
+
+    if should_replace {
+        self.entries[index] = TranspositionEntry::new(
+            hash, score, depth, entry_type, best_move, self.current_age
+        );
+    }
+}
+```
+
+## Killer Moves
+
+Killer moves are quiet moves that caused beta cutoffs:
+
+```rust ~/workspace/source/src/search/killer_moves.rs
+pub struct KillerMoveTable {
+    killers: [[Option<Move>; KILLERS_PER_PLY]; MAX_PLY],
+}
+
+pub fn store(&mut self, ply: u8, mv: Move) {
+    let ply = ply as usize;
+    if ply >= MAX_PLY {
+        return;
+    }
+
+    // Don't store if it's already the primary killer
+    if let Some(primary) = self.killers[ply][0] {
+        if primary == mv {
+            return;
+        }
+    }
+
+    // FIFO: shift slot 0 to slot 1, put new move in slot 0
+    self.killers[ply][1] = self.killers[ply][0];
+    self.killers[ply][0] = Some(mv);
+}
+```
+
+## History Heuristic
+
+The history table tracks quiet move success:
+
+```rust ~/workspace/source/src/search/history.rs
+pub const MAX_HISTORY_SCORE: i32 = 16384;
+
+#[inline]
+fn history_bonus(depth: i32) -> i32 {
+    depth * depth
+}
+
+pub fn update_cutoff(&mut self, color: Color, mv: &Move, depth: i32) {
+    let from = mv.from.index();
+    let to = mv.to.index();
+    let bonus = history_bonus(depth);
+
+    // Apply bonus with gravity scaling to prevent overflow
+    let current = self.history[color as usize][from][to];
+    let new_score = current + bonus - (current * bonus.abs() / MAX_HISTORY_SCORE);
+    self.history[color as usize][from][to] = new_score.clamp(-MAX_HISTORY_SCORE, MAX_HISTORY_SCORE);
+}
+```
+
+## Null Move Pruning
+
+If giving the opponent a free move still beats beta, we can prune:
+
+```rust ~/workspace/source/src/search/mod.rs
+fn null_move_prune(
+    &mut self,
+    board: &mut Board,
+    depth: i32,
+    beta: i32,
+    ply: u8,
+) -> Option<i32> {
+    // Make null move (just switch side to move)
+    board.make_null_move();
+
+    // Search with reduced depth
+    let reduction = NULL_MOVE_REDUCTION + depth / 6;
+    let score = -self.negamax(
+        board,
+        depth - 1 - reduction,
+        -beta,
+        -beta + 1,
+        ply + 1,
+    );
+
+    board.unmake_null_move();
+
+    if score >= beta {
+        self.stats.null_cutoffs += 1;
+        if is_mate_score(score) {
+            return Some(beta);
+        }
+        return Some(score);
+    }
+
+    None
+}
+```
+
+## Late Move Reductions
+
+Reduce search depth for moves late in the ordering:
+
+```rust ~/workspace/source/src/search/mod.rs
+fn late_move_reduction(&self, depth: i32, move_count: usize, _mv: &Move) -> i32 {
+    let ln_depth = (depth as f64).ln();
+    let ln_move_count = (move_count as f64).ln();
+
+    let reduction = (ln_depth * ln_move_count / 2.0) as i32;
+
+    reduction.min(depth - 1).max(1)
+}
+```
+
+## Quiescence Search
+
+Extend search to quiet positions by searching captures:
+
+```rust ~/workspace/source/src/search/mod.rs
+fn quiescence(
+    &mut self,
+    board: &mut Board,
+    mut alpha: i32,
+    beta: i32,
+    ply: u8,
+) -> i32 {
+    self.stats.qnodes += 1;
+
+    let in_check = board.is_in_check();
+    let stand_pat = self.evaluator.evaluate(board);
+
+    if !in_check {
+        if stand_pat >= beta {
+            return beta;
+        }
+        if stand_pat > alpha {
+            alpha = stand_pat;
+        }
+    }
+
+    let moves = board.generate_legal_moves();
+
+    if moves.is_empty() {
+        if in_check {
+            return -MATE_SCORE + ply as i32;
+        } else {
+            return 0;
+        }
+    }
+
+    // Filter to captures only (unless in check)
+    let captures: Vec<Move> = if in_check {
+        moves
+    } else {
+        moves.into_iter().filter(|m| m.captured.is_some()).collect()
+    };
+
+    let ordered_captures = order_captures(captures);
+
+    for mv in ordered_captures {
+        // Delta pruning and SEE filtering
+        if !in_check && mv.captured.is_some() {
+            if !is_good_capture(board, &mv) {
+                continue;
+            }
+        }
+
+        board.make_move(mv);
+        let score = -self.quiescence(board, -beta, -alpha, ply + 1);
+        board.unmake_move();
+
+        if score >= beta {
+            return beta;
+        }
+        if score > alpha {
+            alpha = score;
+        }
+    }
+
+    alpha
+}
+```
+
+## Time Management
+
+```rust ~/workspace/source/src/search/time_manager.rs
+pub enum TimeControl {
+    FixedDepth(u8),
+    FixedTime(Duration),
+    GameClock {
+        remaining: Duration,
+        increment: Duration,
+        moves_to_go: Option<u32>,
+    },
+    Infinite,
+}
+
+fn calculate_time_budget(
+    remaining: Duration,
+    increment: Duration,
+    moves_to_go: Option<u32>,
+) -> (Duration, Duration) {
+    let remaining_ms = remaining.as_millis() as f64;
+    let increment_ms = increment.as_millis() as f64;
+    let moves = moves_to_go.unwrap_or(DEFAULT_MOVES_TO_GO) as f64;
+
+    let base_time_ms = remaining_ms * TIME_FRACTION + remaining_ms / moves;
+    let with_increment_ms = base_time_ms + increment_ms * 0.9;
+    let max_time_ms = remaining_ms * MAX_TIME_FRACTION;
+    let hard_limit_ms = with_increment_ms.min(max_time_ms).max(MIN_TIME_MS as f64);
+    let soft_limit_ms = (hard_limit_ms * SOFT_LIMIT_FRACTION).max(MIN_TIME_MS as f64);
+
+    (
+        Duration::from_millis(soft_limit_ms as u64),
+        Duration::from_millis(hard_limit_ms as u64),
+    )
+}
+```
+
+## Search Statistics
+
+```rust ~/workspace/source/src/search/mod.rs
+#[derive(Clone, Default, Debug)]
+pub struct SearchStats {
+    pub nodes: u64,
+    pub qnodes: u64,
+    pub tt_hits: u64,
+    pub tt_cutoffs: u64,
+    pub null_cutoffs: u64,
+    pub beta_cutoffs: u64,
+    pub alpha_improvements: u64,
+    pub depth: u8,
+    pub seldepth: u8,
+}
+```
+
+<Check>
+**Key Takeaways**
+
+- Negamax simplifies minimax by negating scores
+- Alpha-beta pruning drastically reduces nodes searched
+- Move ordering is critical for pruning effectiveness
+- Transposition table prevents redundant work
+- Modern techniques (null move, LMR, quiescence) improve strength
+- Time management ensures moves within time controls
+</Check>

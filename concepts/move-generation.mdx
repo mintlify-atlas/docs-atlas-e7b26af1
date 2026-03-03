@@ -1,0 +1,421 @@
+---
+title: "Move Generation"
+description: "Understand how Lemonate generates legal moves using magic bitboards and attack tables"
+icon: "chess-knight"
+---
+
+## Overview
+
+Lemonate generates legal chess moves in two stages:
+
+1. **Pseudo-legal generation**: Generate all moves that appear legal based on piece movement rules
+2. **Legality verification**: Filter out moves that leave the king in check
+
+This approach is faster than generating only legal moves directly.
+
+## Move Representation
+
+Each move is a compact structure containing all necessary information:
+
+```rust ~/workspace/source/src/board/moves.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Move {
+    pub from: Square,
+    pub to: Square,
+    pub move_type: MoveType,
+    pub piece: Piece,
+    pub captured: Option<Piece>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveType {
+    Normal,
+    Capture,
+    EnPassant,
+    Castle,
+    Promotion(PieceType), // Queen, Rook, Bishop, Knight
+}
+```
+
+## Pseudo-Legal Move Generation
+
+The engine generates moves for each piece type separately:
+
+```rust ~/workspace/source/src/board/moves.rs
+pub fn generate_pseudo_legal_moves(&self) -> Vec<Move> {
+    let mut moves = Vec::with_capacity(256);
+    let color = self.side_to_move;
+    let color_idx = color as usize;
+
+    for piece_type in [
+        PieceType::Pawn,
+        PieceType::Knight,
+        PieceType::Bishop,
+        PieceType::Rook,
+        PieceType::Queen,
+        PieceType::King,
+    ] {
+        let piece_bb = self.piece_bitboards[color_idx][piece_type as usize];
+
+        for square in piece_bb {
+            match piece_type {
+                PieceType::Pawn => self.generate_pawn_moves(square, &mut moves),
+                PieceType::Knight => self.generate_knight_moves(square, &mut moves),
+                PieceType::Bishop => self.generate_bishop_moves(square, &mut moves),
+                PieceType::Rook => self.generate_rook_moves(square, &mut moves),
+                PieceType::Queen => self.generate_queen_moves(square, &mut moves),
+                PieceType::King => self.generate_king_moves(square, &mut moves),
+            }
+        }
+    }
+    moves
+}
+```
+
+### Knight Moves
+
+Knights use pre-computed attack tables:
+
+```rust ~/workspace/source/src/board/moves.rs
+fn generate_knight_moves(&self, from: Square, moves: &mut Vec<Move>) {
+    let color = self.side_to_move;
+    let piece = Piece {
+        piece_type: PieceType::Knight,
+        color,
+    };
+
+    let attacks = ATTACK_TABLE.knight_attacks(from);
+    let friendly = self.color_bitboard[color as usize];
+    let enemy = self.color_bitboard[color.opposite() as usize];
+
+    // Quiet moves
+    let quiet_targets = attacks & !friendly & !enemy;
+    for to in quiet_targets {
+        moves.push(Move {
+            from,
+            to,
+            move_type: MoveType::Normal,
+            piece,
+            captured: None,
+        });
+    }
+
+    // Captures
+    let capture_targets = attacks & enemy;
+    for to in capture_targets {
+        let captured = unsafe { self.mailbox.get_unchecked(to.index()) };
+        moves.push(Move {
+            from,
+            to,
+            move_type: MoveType::Capture,
+            piece,
+            captured: *captured,
+        });
+    }
+}
+```
+
+### Sliding Pieces (Rook, Bishop, Queen)
+
+Sliding pieces use magic bitboards for efficient attack generation:
+
+```rust ~/workspace/source/src/board/moves.rs
+fn generate_rook_moves(&self, from: Square, moves: &mut Vec<Move>) {
+    let color = self.side_to_move;
+    let piece = Piece {
+        piece_type: PieceType::Rook,
+        color,
+    };
+
+    // Get rook attacks considering blockers
+    let attacks = ATTACK_TABLE.rook_attacks(from, self.all_pieces);
+
+    // Filter out squares with friendly pieces
+    let friendly = self.color_bitboard[color as usize];
+    let valid_targets = attacks & !friendly;
+
+    // Generate moves for each valid target
+    for to in valid_targets {
+        let captured = self.piece_at(to);
+        let move_type = if captured.is_some() {
+            MoveType::Capture
+        } else {
+            MoveType::Normal
+        };
+
+        moves.push(Move {
+            from,
+            to,
+            move_type,
+            piece,
+            captured,
+        });
+    }
+}
+```
+
+## Magic Bitboards
+
+Magic bitboards enable fast computation of sliding piece attacks.
+
+### The Magic Structure
+
+```rust ~/workspace/source/src/magic/mod.rs
+#[derive(Clone, Copy, Default)]
+pub struct Magic {
+    pub mask: Bitboard,
+    pub magic: u64,
+    pub shift: u32,
+    pub offset: u32,
+}
+
+impl Magic {
+    pub fn hash(&self, blockers: Bitboard) -> usize {
+        let relevant = blockers & self.mask;
+
+        if self.shift >= 64 {
+            return 0;
+        }
+
+        let hash = relevant.0.wrapping_mul(self.magic) >> self.shift;
+        hash as usize
+    }
+}
+```
+
+### How Magic Bitboards Work
+
+1. **Occupancy Mask**: Relevant blocker squares for a piece on a given square
+2. **Magic Number**: A specially chosen multiplier that creates unique hashes
+3. **Shift**: Number of bits to shift right after multiplication
+4. **Offset**: Base index into the attack table
+
+```rust ~/workspace/source/src/magic/attacks.rs
+pub fn rook_attacks(&self, square: Square, blockers: Bitboard) -> Bitboard {
+    let magic = &self.rook_magics[square.index()];
+    let hash = magic.hash(blockers);
+    self.rook_attacks[magic.offset as usize + hash]
+}
+
+pub fn bishop_attacks(&self, square: Square, blockers: Bitboard) -> Bitboard {
+    let magic = &self.bishop_magics[square.index()];
+    let hash = magic.hash(blockers);
+    self.bishop_attacks[magic.offset as usize + hash]
+}
+
+pub fn queen_attacks(&self, square: Square, blockers: Bitboard) -> Bitboard {
+    self.rook_attacks(square, blockers) | self.bishop_attacks(square, blockers)
+}
+```
+
+<Note>
+Magic numbers are pre-computed at compile time. Lemonate uses proven magic numbers from Pradyumna Kannan's research.
+</Note>
+
+### Pre-computed Magic Numbers
+
+```rust ~/workspace/source/src/magic/mod.rs
+const ROOK_MAGICS: [u64; 64] = [
+    0x0080001020400080, 0x0040001000200040, 0x0080081000200080, 0x0080040800100080,
+    0x0080020400080080, 0x0080010200040080, 0x0080008001000200, 0x0080002040800100,
+    // ... (56 more)
+];
+
+const BISHOP_MAGICS: [u64; 64] = [
+    0x0002020202020200, 0x0002020202020000, 0x0004010202000000, 0x0004040080000000,
+    0x0001104000000000, 0x0000821040000000, 0x0000410410400000, 0x0000104104104000,
+    // ... (56 more)
+];
+```
+
+### Attack Table Initialization
+
+```rust ~/workspace/source/src/magic/attacks.rs
+impl AttackTable {
+    pub fn new() -> Self {
+        eprintln!("Initializing magic attack tables");
+
+        let rook_magics = init_rook_magics();
+        let bishop_magics = init_bishop_magics();
+
+        let rook_attacks = build_rook_table(&rook_magics);
+        let bishop_attacks = build_bishop_table(&bishop_magics);
+        let knight_attacks = init_knight_attacks();
+        let king_attacks = init_king_attacks();
+        let pawn_attacks = init_pawn_attacks();
+
+        eprintln!("Attack tables initialized");
+
+        Self {
+            rook_attacks,
+            bishop_attacks,
+            knight_attacks,
+            king_attacks,
+            rook_magics,
+            bishop_magics,
+            white_pawn_attacks: pawn_attacks.0,
+            black_pawn_attacks: pawn_attacks.1,
+        }
+    }
+}
+```
+
+## Make/Unmake Move Operations
+
+Lemonate supports efficient move making and unmaking for search:
+
+```rust ~/workspace/source/src/board/make_move.rs
+#[derive(Clone, Debug)]
+pub struct BoardState {
+    pub castling_rights: CastlingRights,
+    pub en_passant_square: Option<Square>,
+    pub halfmove_clock: u16,
+    pub position_hash: u64,
+    pub captured_piece: Option<Piece>,
+}
+
+impl Board {
+    pub fn make_move(&mut self, mv: Move) -> bool {
+        // Check if move is legal
+        if !self.is_legal_move(mv) {
+            return false;
+        }
+
+        // Save current state
+        let state = BoardState {
+            castling_rights: self.castling_rights,
+            en_passant_square: self.en_passant_square,
+            halfmove_clock: self.halfmove_clock,
+            position_hash: self.position_hash,
+            captured_piece: mv.captured,
+        };
+
+        // Execute the move with state updates
+        self.execute_move(mv);
+
+        // Store move and state in history
+        if let Some(ref mut history) = self.move_history {
+            history.push((mv, state));
+        }
+
+        true
+    }
+
+    pub fn unmake_move(&mut self) -> bool {
+        let (mv, state) = match &mut self.move_history {
+            Some(history) if !history.is_empty() => history.pop().unwrap(),
+            _ => return false,
+        };
+
+        // Reverse the move execution
+        self.reverse_move(mv, &state);
+
+        // Restore the saved state
+        self.castling_rights = state.castling_rights;
+        self.en_passant_square = state.en_passant_square;
+        self.halfmove_clock = state.halfmove_clock;
+        self.position_hash = state.position_hash;
+
+        true
+    }
+}
+```
+
+### Incremental Hash Updates
+
+The position hash is maintained incrementally during move making:
+
+```rust ~/workspace/source/src/board/make_move.rs
+fn execute_move(&mut self, mv: Move) {
+    let color = mv.piece.color;
+
+    // Remove piece from source and update hash
+    self.remove_piece(mv.from, mv.piece);
+
+    // Handle captures
+    if let Some(captured) = mv.captured {
+        let capture_square = if mv.move_type == MoveType::EnPassant {
+            // En passant captures on a different square
+            let direction = if color == Color::White { -1i8 } else { 1i8 };
+            let capture_rank = (mv.to.rank() as i8 + direction) as u8;
+            Square::from_coords(mv.to.file(), capture_rank)
+        } else {
+            mv.to
+        };
+
+        self.remove_piece(capture_square, captured);
+    }
+
+    // Place piece on destination
+    let final_piece = match mv.move_type {
+        MoveType::Promotion(promo_type) => Piece {
+            piece_type: promo_type,
+            color,
+        },
+        _ => mv.piece,
+    };
+    self.place_piece_no_hash(mv.to, final_piece);
+    self.position_hash ^= zobrist_piece_hash(mv.to, final_piece);
+
+    // Switch side to move and update hash
+    self.side_to_move = color.opposite();
+    self.position_hash ^= zobrist_side_to_move_hash();
+}
+```
+
+## Legal Move Generation
+
+To get legal moves, pseudo-legal moves are filtered:
+
+```rust ~/workspace/source/src/board/moves.rs
+pub fn generate_legal_moves(&self) -> Vec<Move> {
+    let mut legal_moves = Vec::with_capacity(218); // 218 is the max
+
+    let pseudo_legal = self.generate_pseudo_legal_moves();
+
+    for mv in pseudo_legal {
+        if self.is_legal_move(mv) {
+            legal_moves.push(mv);
+        }
+    }
+    legal_moves
+}
+
+pub fn is_legal_move(&self, mv: Move) -> bool {
+    // Make a copy and apply the move
+    let mut board_copy = self.clone();
+    board_copy.make_move_unchecked(mv);
+
+    // Find our king
+    let our_color = self.side_to_move;
+    let king_bb = board_copy.piece_bitboards[our_color as usize][PieceType::King as usize];
+
+    if king_bb.is_empty() {
+        return false;
+    }
+
+    let king_square = king_bb.into_iter().next().unwrap();
+
+    // Check if king is in check
+    !board_copy.is_square_attacked(king_square, our_color.opposite())
+}
+```
+
+## Performance Characteristics
+
+| Operation | Complexity | Notes |
+|-----------|-----------|-------|
+| Knight move generation | O(1) | Pre-computed attacks |
+| Rook move generation | O(1) | Magic bitboard lookup |
+| Bishop move generation | O(1) | Magic bitboard lookup |
+| Legal move filtering | O(n) | n = pseudo-legal moves |
+| Make/unmake move | O(1) | Incremental updates |
+
+<Check>
+**Key Takeaways**
+
+- Two-stage generation (pseudo-legal + filtering) is efficient
+- Magic bitboards enable O(1) sliding piece attacks
+- Incremental hash updates maintain Zobrist hashes efficiently
+- Make/unmake allows search tree exploration
+</Check>

@@ -1,0 +1,415 @@
+---
+title: 'Search Engine'
+description: 'Chess engine search API with alpha-beta pruning and advanced techniques'
+icon: 'magnifying-glass'
+---
+
+## Overview
+
+The `SearchEngine` implements a high-performance chess search using negamax with alpha-beta pruning, iterative deepening, transposition tables, and modern pruning techniques.
+
+## Creating a Search Engine
+
+### SearchEngine::new()
+
+Creates a new search engine with default settings (64MB hash table).
+
+```rust
+pub fn new() -> Self
+```
+
+**Example:**
+```rust
+use lemonate::search::SearchEngine;
+
+let mut engine = SearchEngine::new();
+```
+
+### SearchEngine::with_hash_size()
+
+Creates a search engine with a custom transposition table size.
+
+```rust
+pub fn with_hash_size(size_mb: usize) -> Self
+```
+
+<ParamField path="size_mb" type="usize" required>
+  Transposition table size in megabytes (1-4096)
+</ParamField>
+
+**Example:**
+```rust
+use lemonate::search::SearchEngine;
+
+let mut engine = SearchEngine::with_hash_size(256);
+```
+
+## Searching
+
+### search()
+
+Searches for the best move with the given limits.
+
+```rust
+pub fn search(&mut self, board: &Board, limits: SearchLimits) -> SearchResult
+```
+
+<ParamField path="board" type="&Board" required>
+  The position to search
+</ParamField>
+
+<ParamField path="limits" type="SearchLimits" required>
+  Search constraints (depth, time, nodes)
+</ParamField>
+
+**Returns:** `SearchResult` containing the best move, score, depth, principal variation, and statistics
+
+**Example:**
+```rust
+use lemonate::{Board, search::{SearchEngine, SearchLimits}};
+
+let board = Board::starting_position();
+let mut engine = SearchEngine::new();
+
+let result = engine.search(&board, SearchLimits::depth(10));
+
+if let Some(best_move) = result.best_move {
+    println!("Best move: {:?}, Score: {}", best_move, result.score);
+    println!("Searched {} nodes at depth {}", result.stats.nodes, result.depth);
+}
+```
+
+## Search Limits
+
+### SearchLimits
+
+Defines constraints for the search.
+
+```rust
+pub struct SearchLimits {
+    pub time_control: TimeControl,
+    pub max_depth: Option<u8>,
+    pub max_nodes: Option<u64>,
+}
+```
+
+### SearchLimits::depth()
+
+Search to a fixed depth.
+
+```rust
+pub fn depth(depth: u8) -> Self
+```
+
+<ParamField path="depth" type="u8" required>
+  Maximum depth to search (1-128)
+</ParamField>
+
+**Example:**
+```rust
+use lemonate::search::SearchLimits;
+
+let limits = SearchLimits::depth(15);
+```
+
+### SearchLimits::movetime()
+
+Search for a fixed amount of time.
+
+```rust
+pub fn movetime(time_ms: u64) -> Self
+```
+
+<ParamField path="time_ms" type="u64" required>
+  Time in milliseconds
+</ParamField>
+
+**Example:**
+```rust
+use lemonate::search::SearchLimits;
+
+let limits = SearchLimits::movetime(5000); // 5 seconds
+```
+
+### SearchLimits::game_clock()
+
+Search with a game clock (time control).
+
+```rust
+pub fn game_clock(
+    remaining_ms: u64,
+    increment_ms: u64,
+    moves_to_go: Option<u32>
+) -> Self
+```
+
+<ParamField path="remaining_ms" type="u64" required>
+  Time remaining on clock in milliseconds
+</ParamField>
+
+<ParamField path="increment_ms" type="u64" required>
+  Time increment per move in milliseconds (0 for sudden death)
+</ParamField>
+
+<ParamField path="moves_to_go" type="Option<u32>">
+  Moves until time control (None for sudden death)
+</ParamField>
+
+**Example:**
+```rust
+use lemonate::search::SearchLimits;
+
+// 5 minutes, 3 second increment
+let limits = SearchLimits::game_clock(300_000, 3_000, None);
+```
+
+### SearchLimits::infinite()
+
+Search indefinitely until stopped.
+
+```rust
+pub fn infinite() -> Self
+```
+
+### with_nodes()
+
+Add a node limit to existing limits.
+
+```rust
+pub fn with_nodes(self, nodes: u64) -> Self
+```
+
+**Example:**
+```rust
+use lemonate::search::SearchLimits;
+
+let limits = SearchLimits::depth(10).with_nodes(1_000_000);
+```
+
+## Search Results
+
+### SearchResult
+
+Contains the results of a search operation.
+
+```rust
+pub struct SearchResult {
+    pub best_move: Option<Move>,
+    pub score: i32,
+    pub depth: u8,
+    pub pv: Vec<Move>,
+    pub stats: SearchStats,
+}
+```
+
+<ResponseField name="best_move" type="Option<Move>">
+  The best move found (None if no legal moves)
+</ResponseField>
+
+<ResponseField name="score" type="i32">
+  Evaluation score in centipawns from the side to move's perspective
+</ResponseField>
+
+<ResponseField name="depth" type="u8">
+  Depth reached by the search
+</ResponseField>
+
+<ResponseField name="pv" type="Vec<Move>">
+  Principal variation (best line of play)
+</ResponseField>
+
+<ResponseField name="stats" type="SearchStats">
+  Search statistics
+</ResponseField>
+
+### SearchStats
+
+Statistics gathered during search.
+
+```rust
+pub struct SearchStats {
+    pub nodes: u64,
+    pub qnodes: u64,
+    pub tt_hits: u64,
+    pub tt_cutoffs: u64,
+    pub null_cutoffs: u64,
+    pub beta_cutoffs: u64,
+    pub alpha_improvements: u64,
+    pub depth: u8,
+    pub seldepth: u8,
+}
+```
+
+<ResponseField name="nodes" type="u64">
+  Total nodes searched
+</ResponseField>
+
+<ResponseField name="qnodes" type="u64">
+  Quiescence nodes searched
+</ResponseField>
+
+<ResponseField name="tt_hits" type="u64">
+  Transposition table hits
+</ResponseField>
+
+<ResponseField name="tt_cutoffs" type="u64">
+  Cutoffs from transposition table
+</ResponseField>
+
+<ResponseField name="null_cutoffs" type="u64">
+  Null move pruning cutoffs
+</ResponseField>
+
+<ResponseField name="beta_cutoffs" type="u64">
+  Beta cutoffs (fail-high)
+</ResponseField>
+
+<ResponseField name="seldepth" type="u8">
+  Selective depth (maximum ply reached including quiescence)
+</ResponseField>
+
+**Example:**
+```rust
+use lemonate::{Board, search::{SearchEngine, SearchLimits}};
+
+let board = Board::starting_position();
+let mut engine = SearchEngine::new();
+let result = engine.search(&board, SearchLimits::depth(8));
+
+println!("Nodes: {}, NPS: {}", 
+    result.stats.nodes,
+    result.stats.nps(1000) // elapsed time in ms
+);
+```
+
+## Engine Management
+
+### new_game()
+
+Clears all search state for a new game.
+
+```rust
+pub fn new_game(&mut self)
+```
+
+**Example:**
+```rust
+use lemonate::search::SearchEngine;
+
+let mut engine = SearchEngine::new();
+// ... play a game ...
+engine.new_game(); // Reset for next game
+```
+
+### set_hash_size()
+
+Resizes the transposition table.
+
+```rust
+pub fn set_hash_size(&mut self, size_mb: usize)
+```
+
+<ParamField path="size_mb" type="usize" required>
+  New hash table size in megabytes
+</ParamField>
+
+### clear_hash()
+
+Clears the transposition table.
+
+```rust
+pub fn clear_hash(&mut self)
+```
+
+## Constants and Helpers
+
+### MATE_SCORE
+
+Score value representing checkmate.
+
+```rust
+pub const MATE_SCORE: i32 = 100_000;
+```
+
+### INFINITY
+
+Value representing infinity for alpha-beta bounds.
+
+```rust
+pub const INFINITY: i32 = 101_000;
+```
+
+### MAX_DEPTH
+
+Maximum search depth.
+
+```rust
+pub const MAX_DEPTH: u8 = 128;
+```
+
+### is_mate_score()
+
+Checks if a score represents mate.
+
+```rust
+pub fn is_mate_score(score: i32) -> bool
+```
+
+<ParamField path="score" type="i32" required>
+  Score to check
+</ParamField>
+
+**Returns:** `true` if the score is a mate score
+
+**Example:**
+```rust
+use lemonate::search::{is_mate_score, MATE_SCORE};
+
+let score = MATE_SCORE - 4;
+assert!(is_mate_score(score));
+```
+
+### mate_in()
+
+Converts a mate score to moves until mate.
+
+```rust
+pub fn mate_in(score: i32) -> Option<i32>
+```
+
+<ParamField path="score" type="i32" required>
+  Mate score
+</ParamField>
+
+**Returns:** `Some(moves)` if mate score, `None` otherwise. Positive for mate in favor, negative for mate against.
+
+**Example:**
+```rust
+use lemonate::search::{mate_in, MATE_SCORE};
+
+let score = MATE_SCORE - 4; // Mate in 2
+if let Some(moves) = mate_in(score) {
+    println!("Mate in {} moves", moves);
+}
+```
+
+## Test Examples
+
+From the test suite:
+
+```rust
+use lemonate::{Board, search::{SearchEngine, SearchLimits}};
+
+// Find mate in one
+let board = Board::from_fen(
+    "6k1/5ppp/8/8/8/8/8/Q3K3 w - - 0 1"
+).unwrap();
+
+let mut engine = SearchEngine::new();
+let result = engine.search(&board, SearchLimits::depth(3));
+
+assert!(result.best_move.is_some());
+let mv = result.best_move.unwrap();
+assert_eq!(mv.to.file(), 0); // a-file
+assert_eq!(mv.to.rank(), 7); // 8th rank (Qa8#)
+```

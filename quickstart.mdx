@@ -1,80 +1,337 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: Quick Start
+description: Learn the basics of Lemonate with simple examples of board setup, search, and UCI integration.
 ---
 
-## Get started in three steps
+# Quick Start
 
-Get your documentation site running locally and make your first customization.
+Get up and running with Lemonate in minutes. This guide covers the essential API usage for both library integration and UCI engine operation.
 
-### Step 1: Set up your local environment
+## Basic Library Usage
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
+### Creating a Board
+
+Lemonate provides multiple ways to create a chess board:
+
+```rust
+use lemonate::Board;
+
+// Start from the initial chess position
+let board = Board::starting_position();
+
+// Create from a FEN string
+let board = Board::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+    .expect("Valid FEN");
+
+// Create an empty board
+let board = Board::new();
+```
+
+### Running a Search
+
+The search engine is the core of Lemonate. Here's how to perform a basic search:
+
+```rust
+use lemonate::{Board, SearchEngine, SearchLimits};
+
+fn main() {
+    // Create the starting position
+    let board = Board::starting_position();
     
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
+    // Create a search engine
+    let mut engine = SearchEngine::new();
     
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 2: Deploy your changes
-
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
+    // Search to depth 10
+    let result = engine.search(&board, SearchLimits::depth(10));
     
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    // Print the results
+    if let Some(best_move) = result.best_move {
+        println!("Best move: {:?}", best_move);
+        println!("Score: {} centipawns", result.score);
+        println!("Depth: {}", result.depth);
+        println!("Nodes searched: {}", result.stats.nodes);
+        println!("Principal variation: {:?}", result.pv);
+    }
+}
+```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+### Search Limits
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+Lemonate supports multiple types of search limits:
 
-### Step 3: Go live
+<CodeGroup>
+```rust Depth Limit
+use lemonate::SearchLimits;
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+// Search to a fixed depth
+let limits = SearchLimits::depth(12);
+```
 
-## Next steps
+```rust Time Limit
+// Search for a fixed amount of time (in milliseconds)
+let limits = SearchLimits::movetime(5000); // 5 seconds
+```
 
-Now that you have your docs running, explore these key features:
+```rust Game Clock
+// Search with game clock time management
+let limits = SearchLimits::game_clock(
+    60000,  // 60 seconds remaining
+    1000,   // 1 second increment per move
+    None,   // moves to go (None = sudden death)
+);
+```
 
-<CardGroup cols={2}>
+```rust Infinite Search
+// Infinite search (until stopped manually)
+let limits = SearchLimits::infinite();
+```
 
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
+```rust Node Limit
+// Search up to a maximum number of nodes
+let limits = SearchLimits::depth(20).with_nodes(1_000_000);
+```
+</CodeGroup>
 
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
+### Making Moves
 
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
+To make moves on the board, you need to enable move history and use the move generation API:
 
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
+```rust
+use lemonate::Board;
 
-</CardGroup>
+fn main() {
+    let mut board = Board::starting_position();
+    
+    // Enable move history for make/unmake operations
+    board.enable_history();
+    
+    // Generate all legal moves
+    let moves = board.generate_legal_moves();
+    println!("Legal moves: {}", moves.len());
+    
+    // Make the first legal move
+    if let Some(&mv) = moves.first() {
+        board.make_move(mv);
+        println!("Made move: {:?}", mv);
+    }
+    
+    // Unmake the move
+    board.unmake_move();
+    println!("Unmade move");
+}
+```
 
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+## Advanced Usage
+
+### Custom Hash Table Size
+
+For better performance in long searches, configure a larger transposition table:
+
+```rust
+use lemonate::SearchEngine;
+
+// Create engine with 256 MB hash table
+let mut engine = SearchEngine::with_hash_size(256);
+
+// Or resize an existing engine
+engine.set_hash_size(512); // 512 MB
+```
+
+### Search Statistics
+
+Access detailed search statistics from the result:
+
+```rust
+use lemonate::{Board, SearchEngine, SearchLimits};
+
+fn main() {
+    let board = Board::starting_position();
+    let mut engine = SearchEngine::new();
+    let result = engine.search(&board, SearchLimits::depth(10));
+    
+    let stats = &result.stats;
+    println!("Nodes: {}", stats.nodes);
+    println!("Quiescence nodes: {}", stats.qnodes);
+    println!("TT hits: {}", stats.tt_hits);
+    println!("TT cutoffs: {}", stats.tt_cutoffs);
+    println!("Beta cutoffs: {}", stats.beta_cutoffs);
+    println!("Selective depth: {}", stats.seldepth);
+}
+```
+
+### Opening Book Integration
+
+Use Polyglot opening books for the opening phase:
+
+```rust
+use lemonate::{Board, BookManager, BookMoveSelection};
+
+fn main() {
+    let mut book = BookManager::new();
+    
+    // Load a Polyglot opening book
+    book.load("opening.bin").expect("Failed to load book");
+    
+    // Set selection strategy
+    book.selection = BookMoveSelection::WeightedRandom;
+    
+    let board = Board::starting_position();
+    
+    // Probe for a book move
+    if let Some(mv) = book.probe(&board) {
+        println!("Book move: {:?}", mv);
+    }
+    
+    // Get all book moves with weights
+    let moves = book.probe_all(&board);
+    for (mv, weight) in moves {
+        println!("Move: {:?}, Weight: {}", mv, weight);
+    }
+}
+```
+
+## UCI Engine Usage
+
+Lemonate includes a complete UCI (Universal Chess Interface) engine implementation. You can use it programmatically or as a standalone binary.
+
+### Running the UCI Engine
+
+Create a simple UCI engine program:
+
+```rust main.rs
+use lemonate::uci::UciEngine;
+
+fn main() {
+    let mut engine = UciEngine::new();
+    engine.run();
+}
+```
+
+This creates a UCI-compliant engine that accepts standard UCI commands via stdin.
+
+### UCI Commands
+
+Once running, the engine accepts standard UCI commands:
+
+<CodeGroup>
+```text Initialize
+uci
+```
+
+```text Set Position
+position startpos
+position startpos moves e2e4 e7e5
+position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1
+```
+
+```text Search
+go depth 10
+go movetime 5000
+go wtime 60000 btime 60000 winc 1000 binc 1000
+go infinite
+```
+
+```text Configure
+setoption name Hash value 256
+```
+
+```text New Game
+ucinewgame
+```
+
+```text Quit
+quit
+```
+</CodeGroup>
+
+### Example UCI Session
+
+Here's a complete example of a UCI session:
+
+```text
+> uci
+id name Lemonate 0.1.0
+id author Lemonate Contributors
+option name Hash type spin default 16 min 1 max 65536
+uciok
+
+> isready
+readyok
+
+> position startpos moves e2e4
+> go depth 10
+info depth 10 score cp 25 nodes 12543 nps 125430 pv e7e5 g1f3 b8c6
+bestmove e7e5
+
+> quit
+```
+
+## Simple Convenience Functions
+
+For quick prototyping, Lemonate provides simplified functions:
+
+```rust
+use lemonate::{Board, search};
+
+fn main() {
+    let board = Board::starting_position();
+    
+    // Simple search function
+    if let Some(best_move) = search(&board, 10) {
+        println!("Best move: {:?}", best_move);
+    }
+}
+```
+
+<Tip>
+The `search()` convenience function is great for quick scripts, but for production use, create a `SearchEngine` instance to reuse transposition tables and other search state across multiple searches.
+</Tip>
+
+## Complete Example
+
+Here's a complete example that ties everything together:
+
+```rust
+use lemonate::{Board, SearchEngine, SearchLimits, BookManager};
+
+fn main() {
+    // Initialize board and engine
+    let mut board = Board::starting_position();
+    board.enable_history();
+    let mut engine = SearchEngine::with_hash_size(128);
+    
+    // Try to use opening book first
+    let mut book = BookManager::new();
+    if book.load("book.bin").is_ok() {
+        if let Some(book_move) = book.probe(&board) {
+            println!("Using book move: {:?}", book_move);
+            board.make_move(book_move);
+        }
+    }
+    
+    // Search for best move
+    let result = engine.search(&board, SearchLimits::depth(12));
+    
+    if let Some(best_move) = result.best_move {
+        println!("\nSearch Results:");
+        println!("  Best move: {:?}", best_move);
+        println!("  Score: {} cp", result.score);
+        println!("  Depth: {}", result.depth);
+        println!("  Nodes: {}", result.stats.nodes);
+        println!("  NPS: {}", result.stats.nps(1000)); // assuming 1 second elapsed
+        println!("  PV: {:?}", result.pv);
+        
+        // Make the move
+        board.make_move(best_move);
+    }
+}
+```
+
+## Next Steps
+
+Now that you understand the basics, explore:
+
+- **API Reference**: Detailed documentation of all types and functions
+- **Search Configuration**: Fine-tune search parameters for your use case
+- **Evaluation**: Understand how Lemonate evaluates positions
+- **UCI Protocol**: Learn more about UCI integration and options

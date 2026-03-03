@@ -1,0 +1,393 @@
+---
+title: "Position Evaluation"
+description: "Learn how Lemonate evaluates chess positions using material, piece placement, and strategic factors"
+icon: "scale-balanced"
+---
+
+## Overview
+
+Lemonate uses a **multi-factor evaluation function** that combines:
+
+- Material counting
+- Piece-square tables (PeSTO's evaluation)
+- Pawn structure analysis
+- King safety
+- Piece mobility
+- Tapered evaluation (middlegame vs endgame)
+
+All scores are in **centipawns** from White's perspective (positive = White advantage).
+
+## Evaluator Architecture
+
+```rust ~/workspace/source/src/eval/mod.rs
+pub struct Evaluator {
+    material: MaterialEvaluator,
+    pst: PieceSquareTableEval,
+    phase: GamePhase,
+    pawn_structure: PawnStructureEval,
+    king_safety: KingSafetyEval,
+    mobility: MobilityEval,
+}
+
+impl Evaluator {
+    pub fn evaluate(&self, board: &Board) -> i32 {
+        let pst_score = self.pst.evaluate(board);
+        let pawn_score = self.pawn_structure.evaluate(board);
+        let king_score = self.king_safety.evaluate(board);
+        let mobility_score = self.mobility.evaluate(board);
+        let score = pst_score + pawn_score + king_score + mobility_score;
+
+        // Return score from side-to-move's perspective for negamax
+        if board.side_to_move() == Color::White {
+            score
+        } else {
+            -score
+        }
+    }
+}
+```
+
+## Material Evaluation
+
+Piece values are based on traditional centipawn counts:
+
+```rust ~/workspace/source/src/eval/material.rs
+pub struct Material {
+    pub pawn: u16,
+    pub knight: u16,
+    pub bishop: u16,
+    pub rook: u16,
+    pub queen: u16,
+    pub king: u16,
+}
+
+impl Material {
+    pub const fn default() -> Self {
+        Self {
+            pawn: 100,
+            knight: 320,
+            bishop: 330,
+            rook: 500,
+            queen: 900,
+            king: 0,
+        }
+    }
+}
+```
+
+### Material Counting
+
+```rust ~/workspace/source/src/eval/material.rs
+pub fn evaluate(&self, board: &Board) -> i32 {
+    let mut score = 0i32;
+
+    for piece_type in [
+        PieceType::Pawn,
+        PieceType::Knight,
+        PieceType::Bishop,
+        PieceType::Rook,
+        PieceType::Queen,
+        PieceType::King,
+    ] {
+        let white_count = board.piece_bitboard(Color::White, piece_type).count_pieces();
+        let black_count = board.piece_bitboard(Color::Black, piece_type).count_pieces();
+
+        let piece_value = self.material.value(piece_type) as i32;
+        score += piece_value * white_count as i32;
+        score -= piece_value * black_count as i32;
+    }
+
+    score
+}
+```
+
+## Piece-Square Tables
+
+Lemonate uses **PeSTO's evaluation function**, which provides separate tables for middlegame and endgame:
+
+```rust ~/workspace/source/src/eval/pst.rs
+// Material values (middlegame, endgame)
+pub const MG_VALUE: [i32; 6] = [82, 337, 365, 477, 1025, 0];
+pub const EG_VALUE: [i32; 6] = [94, 281, 297, 512, 936, 0];
+
+// Example: Middlegame pawn table (from White's perspective)
+pub const MG_PAWN_TABLE: [i32; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    98, 134, 61, 95, 68, 126, 34, -11,
+    -6, 7, 26, 31, 65, 56, 25, -20,
+    -14, 13, 6, 21, 23, 12, 17, -23,
+    -27, -2, -5, 12, 17, 6, 10, -25,
+    -26, -4, -4, -10, 3, 3, 33, -12,
+    -35, -1, -20, -23, -15, 24, 38, -22,
+    0, 0, 0, 0, 0, 0, 0, 0,
+];
+```
+
+<Note>
+PeSTO tables are from rank 8 to rank 1. Black pieces use vertically flipped coordinates.
+</Note>
+
+### Tapered Evaluation
+
+The engine smoothly transitions between middlegame and endgame scores:
+
+```rust ~/workspace/source/src/eval/pst.rs
+pub fn evaluate(&self, board: &Board) -> i32 {
+    let mut mg_score = 0;
+    let mut eg_score = 0;
+
+    for piece_type in [PieceType::Pawn, /* ... */] {
+        let piece_idx = piece_type as usize;
+
+        // White pieces
+        let mut white_bb = board.piece_bitboard(Color::White, piece_type);
+        while white_bb.0 != 0 {
+            let square = white_bb.pop_lsb().unwrap().index() as u8;
+            mg_score += MG_VALUE[piece_idx];
+            eg_score += EG_VALUE[piece_idx];
+            mg_score += self.get_piece_value(piece_type, square, true);
+            eg_score += self.get_piece_value(piece_type, square, false);
+        }
+
+        // Black pieces (flip square vertically)
+        let mut black_bb = board.piece_bitboard(Color::Black, piece_type);
+        while black_bb.0 != 0 {
+            let square = black_bb.pop_lsb().unwrap().index() as u8;
+            let flipped_square = square ^ 56; // Flip rank
+            mg_score -= MG_VALUE[piece_idx];
+            eg_score -= EG_VALUE[piece_idx];
+            mg_score -= self.get_piece_value(piece_type, flipped_square, true);
+            eg_score -= self.get_piece_value(piece_type, flipped_square, false);
+        }
+    }
+
+    // Tapered evaluation using game phase
+    let phase = self.phase.calculate(board);
+    self.phase.taper(mg_score, eg_score, phase)
+}
+```
+
+## Game Phase Calculation
+
+The phase determines how to blend middlegame and endgame scores:
+
+```rust ~/workspace/source/src/eval/phase.rs
+pub const MAX_PHASE: i32 = 24;
+pub const PHASE_INCREMENT: [i32; 6] = [0, 1, 1, 2, 4, 0];
+
+pub fn calculate(&self, board: &Board) -> i32 {
+    let mut phase = 0;
+
+    for piece_type in [PieceType::Pawn, /* ... */] {
+        let white_count = board
+            .piece_bitboard(Color::White, piece_type)
+            .count_pieces();
+        let black_count = board
+            .piece_bitboard(Color::Black, piece_type)
+            .count_pieces();
+        let total_count = white_count + black_count;
+
+        phase += self.phase_increment[piece_type as usize] * total_count as i32;
+    }
+
+    phase.min(self.max_phase)
+}
+
+pub fn taper(&self, mg_score: i32, eg_score: i32, phase: i32) -> i32 {
+    let mg_phase = phase;
+    let eg_phase = self.max_phase - phase;
+    (mg_score * mg_phase + eg_score * eg_phase) / self.max_phase
+}
+```
+
+<Info>
+Phase 24 = opening (all pieces), Phase 0 = endgame (only kings/pawns). Tapered evaluation smoothly interpolates between them.
+</Info>
+
+## Pawn Structure Evaluation
+
+Pawn structure analysis identifies weaknesses and strengths:
+
+```rust ~/workspace/source/src/eval/pawn_structure.rs
+// Penalty/bonus values (centipawns)
+pub const DOUBLED_PAWN_MG: i32 = -10;
+pub const DOUBLED_PAWN_EG: i32 = -20;
+
+pub const ISOLATED_PAWN_MG: i32 = -15;
+pub const ISOLATED_PAWN_EG: i32 = -10;
+
+pub const BACKWARD_PAWN_MG: i32 = -10;
+pub const BACKWARD_PAWN_EG: i32 = -15;
+
+pub const PASSED_PAWN_MG: [i32; 8] = [0, 5, 10, 20, 35, 60, 100, 0];
+pub const PASSED_PAWN_EG: [i32; 8] = [0, 10, 20, 40, 70, 120, 200, 0];
+
+pub const CONNECTED_PAWN_MG: i32 = 5;
+pub const CONNECTED_PAWN_EG: i32 = 10;
+```
+
+### Pawn Pattern Detection
+
+```rust ~/workspace/source/src/eval/pawn_structure.rs
+fn is_passed_pawn(&self, sq: Square, enemy_pawns: Bitboard, color: Color) -> bool {
+    let file = sq.file() as usize;
+    let rank = sq.rank();
+
+    let blocking_files = FILES[file] | ADJACENT_FILES[file];
+
+    let front_span = if color == Color::White {
+        let mut mask = 0u64;
+        for r in (rank + 1)..8 {
+            mask |= RANKS[r as usize].0
+        }
+        Bitboard(mask)
+    } else {
+        let mut mask = 0u64;
+        for r in 0..rank {
+            mask |= RANKS[r as usize].0
+        }
+        Bitboard(mask)
+    };
+
+    (enemy_pawns & blocking_files & front_span).is_empty()
+}
+```
+
+## King Safety
+
+King safety evaluates pawn shields and open files:
+
+```rust ~/workspace/source/src/eval/king_safety.rs
+pub const PAWN_SHIELD_CLOSE_MG: i32 = 15;
+pub const PAWN_SHIELD_CLOSE_EG: i32 = 5;
+pub const PAWN_SHIELD_FAR_MG: i32 = 8;
+pub const PAWN_SHIELD_FAR_EG: i32 = 2;
+
+pub const OPEN_FILE_NEAR_KING_MG: i32 = -25;
+pub const OPEN_FILE_NEAR_KING_EG: i32 = -5;
+
+fn evaluate_pawn_shield(
+    &self,
+    king_sq: Square,
+    our_pawns: Bitboard,
+    color: Color,
+) -> (i32, i32) {
+    let mut mg = 0;
+    let mut eg = 0;
+
+    let king_file = king_sq.file() as usize;
+    let king_rank = king_sq.rank();
+
+    let shield_files = FILES[king_file] | ADJACENT_FILES[king_file];
+    let shield_pawns = our_pawns & shield_files;
+
+    for pawn_sq in shield_pawns {
+        let pawn_rank = pawn_sq.rank();
+
+        let rank_diff = if color == Color::White {
+            pawn_rank as i32 - king_rank as i32
+        } else {
+            king_rank as i32 - pawn_rank as i32
+        };
+
+        if rank_diff == 1 {
+            mg += PAWN_SHIELD_CLOSE_MG;
+            eg += PAWN_SHIELD_CLOSE_EG;
+        } else if rank_diff == 2 {
+            mg += PAWN_SHIELD_FAR_MG;
+            eg += PAWN_SHIELD_FAR_EG;
+        }
+    }
+
+    (mg, eg)
+}
+```
+
+## Mobility Evaluation
+
+Mobility rewards pieces with more squares they can move to:
+
+```rust ~/workspace/source/src/eval/mobility.rs
+// Mobility bonuses per square attacked
+pub const KNIGHT_MOBILITY_MG: [i32; 9] = [-62, -53, -12, -4, 3, 13, 22, 28, 33];
+pub const KNIGHT_MOBILITY_EG: [i32; 9] = [-81, -56, -30, -14, 8, 15, 23, 27, 33];
+
+pub const ROOK_MOBILITY_MG: [i32; 15] =
+    [-60, -20, 2, 3, 3, 11, 22, 31, 40, 40, 41, 48, 57, 57, 62];
+pub const ROOK_MOBILITY_EG: [i32; 15] =
+    [-78, -17, 23, 39, 70, 99, 103, 121, 134, 139, 158, 164, 168, 169, 172];
+
+fn evaluate_knight_mobility(
+    &self,
+    board: &Board,
+    color: Color,
+    friendly: Bitboard,
+) -> (i32, i32) {
+    let mut mg = 0;
+    let mut eg = 0;
+
+    let mut knights = board.piece_bitboard(color, PieceType::Knight);
+    while knights.0 != 0 {
+        let sq = knights.pop_lsb().unwrap();
+        let attacks = ATTACK_TABLE.knight_attacks(sq);
+        let mobility = (attacks & !friendly).count_pieces() as usize;
+        let mobility = mobility.min(KNIGHT_MOBILITY_MG.len() - 1);
+
+        mg += KNIGHT_MOBILITY_MG[mobility];
+        eg += KNIGHT_MOBILITY_EG[mobility];
+    }
+
+    (mg, eg)
+}
+```
+
+<Tip>
+Mobility is more valuable in the middlegame than the endgame, reflected in the different MG/EG bonuses.
+</Tip>
+
+## Evaluation Details
+
+You can get a detailed breakdown of the evaluation:
+
+```rust ~/workspace/source/src/eval/mod.rs
+pub struct EvalDetails {
+    pub pst: i32,
+    pub pawn_structure: i32,
+    pub king_safety: i32,
+    pub mobility: i32,
+    pub phase: i32,
+}
+
+impl Evaluator {
+    pub fn evaluate_detailed(&self, board: &Board) -> EvalDetails {
+        EvalDetails {
+            pst: self.pst.evaluate(board),
+            pawn_structure: self.pawn_structure.evaluate(board),
+            king_safety: self.king_safety.evaluate(board),
+            mobility: self.mobility.evaluate(board),
+            phase: self.phase.calculate(board),
+        }
+    }
+}
+```
+
+## Typical Score Ranges
+
+| Position Type | Score Range | Example |
+|---------------|-------------|----------|
+| Equal position | -50 to +50 | Symmetric opening |
+| Slight advantage | 50 to 150 | Pawn up |
+| Clear advantage | 150 to 300 | Piece advantage |
+| Winning | 300 to 500 | Two pawns or minor piece up |
+| Overwhelming | 500+ | Queen advantage |
+| Checkmate | ±100000 | King mated |
+
+<Check>
+**Key Takeaways**
+
+- Multi-factor evaluation combines material, position, and tactics
+- PeSTO's tables provide positional understanding
+- Tapered evaluation handles all game phases
+- Pawn structure and king safety are critical factors
+- Mobility rewards active piece placement
+</Check>

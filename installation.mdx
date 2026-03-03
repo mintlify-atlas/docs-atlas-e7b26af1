@@ -1,0 +1,160 @@
+---
+title: Installation
+description: Install Lemonate in your Rust project and configure build optimizations for maximum performance.
+---
+
+# Installation
+
+Get started with Lemonate by adding it to your Rust project and configuring the recommended build settings for optimal performance.
+
+## System Requirements
+
+<Note>
+Lemonate requires **Rust edition 2024** and is optimized for CPUs with **BMI2** and **POPCNT** instruction support. Most modern x86-64 processors (Intel Haswell and later, AMD Excavator and later) support these instructions.
+</Note>
+
+- **Rust**: Edition 2024 or later
+- **CPU**: x86-64 with BMI2 and POPCNT instructions
+- **OS**: Linux, macOS, or Windows
+
+## Installation Steps
+
+<Steps>
+  <Step title="Add Lemonate to Cargo.toml">
+    Add Lemonate as a dependency in your `Cargo.toml`:
+
+    ```toml Cargo.toml
+    [dependencies]
+    lemonate = "0.1.0"
+    ```
+
+    <Tip>
+    If you're installing from a local path or git repository, adjust the dependency specification accordingly:
+    
+    ```toml
+    [dependencies]
+    lemonate = { path = "../lemonate" }
+    # or
+    lemonate = { git = "https://github.com/yourusername/lemonate" }
+    ```
+    </Tip>
+  </Step>
+
+  <Step title="Configure Release Profile">
+    For maximum performance, add these optimizations to your `Cargo.toml`:
+
+    ```toml Cargo.toml
+    [profile.release]
+    opt-level = 3              # Maximum optimizations
+    lto = "fat"                # Link-time optimization
+    codegen-units = 1          # Better optimization (slower compile)
+    panic = "abort"            # Smaller binary
+    strip = true               # Remove debug symbols
+    overflow-checks = false    # Disable overflow checks in release
+    debug-assertions = false   # Disable debug assertions
+    ```
+
+    <Note>
+    These are the same optimization settings used by Lemonate itself for competitive performance. The `lto = "fat"` and `codegen-units = 1` settings significantly improve runtime performance at the cost of longer compile times.
+    </Note>
+  </Step>
+
+  <Step title="Build with CPU Optimizations">
+    Build your project with CPU-specific optimizations enabled:
+
+    ```bash
+    RUSTFLAGS="-C target-cpu=native -C target-feature=+bmi2,+popcnt" cargo build --release
+    ```
+
+    <Tip>
+    **What do these flags do?**
+    - `target-cpu=native`: Optimizes for your specific CPU architecture
+    - `target-feature=+bmi2,+popcnt`: Enables BMI2 and POPCNT instructions for fast bitboard operations
+    
+    These flags are essential for Lemonate's performance as it uses bitboards extensively.
+    </Tip>
+  </Step>
+
+  <Step title="Verify Installation">
+    Create a simple test program to verify Lemonate is working:
+
+    ```rust main.rs
+    use lemonate::{Board, SearchEngine, SearchLimits};
+
+    fn main() {
+        let board = Board::starting_position();
+        let mut engine = SearchEngine::new();
+        let result = engine.search(&board, SearchLimits::depth(5));
+        
+        println!("Installation successful!");
+        println!("Best move: {:?}", result.best_move);
+    }
+    ```
+
+    Run it with:
+    ```bash
+    RUSTFLAGS="-C target-cpu=native -C target-feature=+bmi2,+popcnt" cargo run --release
+    ```
+  </Step>
+</Steps>
+
+## Building the Standalone UCI Engine
+
+If you want to use Lemonate as a standalone UCI chess engine (instead of as a library), you can build the binary directly from the source:
+
+```bash
+cd lemonate
+RUSTFLAGS="-C target-cpu=native -C target-feature=+bmi2,+popcnt" cargo build --release
+```
+
+The compiled engine will be available at `target/release/lemonate` (or `target/release/lemonate.exe` on Windows).
+
+### Using the UCI Engine
+
+Once built, you can:
+
+1. **Run directly** in UCI mode:
+   ```bash
+   ./target/release/lemonate
+   ```
+   Then enter UCI commands like `uci`, `position startpos`, `go depth 10`, etc.
+
+2. **Configure in a chess GUI**:
+   - Copy the binary to a convenient location
+   - Add it as an engine in your chess GUI (Arena, Cutechess, etc.)
+   - Set the engine path to the Lemonate binary
+
+<Note>
+The UCI engine supports standard UCI options including `Hash` for configuring transposition table size. See the [Quick Start](/quickstart) guide for UCI usage examples.
+</Note>
+
+## Troubleshooting
+
+### CPU Doesn't Support BMI2/POPCNT
+
+If your CPU doesn't support BMI2 or POPCNT instructions, you'll need to remove those flags:
+
+```bash
+RUSTFLAGS="-C target-cpu=native" cargo build --release
+```
+
+Note that this will result in slower bitboard operations.
+
+### Rust Edition 2024 Not Available
+
+Rust edition 2024 requires a recent version of the Rust compiler. Update Rust with:
+
+```bash
+rustup update stable
+```
+
+If edition 2024 is not yet stable, you may need to use the nightly compiler:
+
+```bash
+rustup install nightly
+cargo +nightly build --release
+```
+
+## Next Steps
+
+Now that Lemonate is installed, check out the [Quick Start](/quickstart) guide to learn how to use it in your application.

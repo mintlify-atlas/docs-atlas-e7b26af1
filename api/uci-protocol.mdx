@@ -1,0 +1,348 @@
+---
+title: 'UCI Protocol'
+description: 'Universal Chess Interface implementation for chess GUIs'
+icon: 'desktop'
+---
+
+## Overview
+
+Lemonate implements the UCI (Universal Chess Interface) protocol for communication with chess GUIs like Arena, Cutechess, and Lichess bots.
+
+## UciEngine
+
+### UciEngine::new()
+
+Creates a new UCI engine handler.
+
+```rust
+pub fn new() -> Self
+```
+
+**Example:**
+```rust
+use lemonate::uci::UciEngine;
+
+let mut engine = UciEngine::new();
+```
+
+### UciEngine::run()
+
+Runs the UCI main loop, reading commands from stdin and writing responses to stdout.
+
+```rust
+pub fn run(&mut self)
+```
+
+This method blocks and processes UCI commands until a `quit` command is received.
+
+**Example:**
+```rust
+use lemonate::uci::UciEngine;
+
+fn main() {
+    let mut engine = UciEngine::new();
+    engine.run();
+}
+```
+
+## UCI Commands
+
+The engine supports all standard UCI commands:
+
+### Initialization
+
+**uci** - Identify as UCI engine
+
+Response:
+```
+id name Lemonate
+id author Toby
+
+option name Hash type spin default 64 min 1 max 4096
+
+uciok
+```
+
+**isready** - Synchronization
+
+Response: `readyok`
+
+### Configuration
+
+**setoption name Hash value 128** - Set hash table size
+
+**ucinewgame** - Start a new game (clears hash and history)
+
+### Position Setup
+
+**position startpos** - Set to starting position
+
+**position fen [fen_string]** - Set to FEN position
+
+**position startpos moves e2e4 e7e5** - Starting position with moves applied
+
+### Search
+
+**go depth 10** - Search to depth 10
+
+**go movetime 5000** - Search for 5 seconds
+
+**go wtime 300000 btime 300000 winc 2000 binc 2000** - Search with time control
+
+**go infinite** - Search until stopped
+
+**stop** - Stop the current search
+
+**quit** - Exit the engine
+
+## GoParams
+
+Parameters for the `go` command.
+
+```rust
+pub struct GoParams {
+    pub searchmoves: Vec<String>,
+    pub ponder: bool,
+    pub wtime: Option<u64>,
+    pub btime: Option<u64>,
+    pub winc: Option<u64>,
+    pub binc: Option<u64>,
+    pub movestogo: Option<u32>,
+    pub depth: Option<u8>,
+    pub nodes: Option<u64>,
+    pub mate: Option<u32>,
+    pub movetime: Option<u64>,
+    pub infinite: bool,
+}
+```
+
+<ParamField path="wtime" type="Option<u64>">
+  White time remaining in milliseconds
+</ParamField>
+
+<ParamField path="btime" type="Option<u64>">
+  Black time remaining in milliseconds
+</ParamField>
+
+<ParamField path="winc" type="Option<u64>">
+  White increment per move in milliseconds
+</ParamField>
+
+<ParamField path="binc" type="Option<u64>">
+  Black increment per move in milliseconds
+</ParamField>
+
+<ParamField path="movestogo" type="Option<u32>">
+  Moves until next time control
+</ParamField>
+
+<ParamField path="depth" type="Option<u8>">
+  Search to this depth only
+</ParamField>
+
+<ParamField path="nodes" type="Option<u64>">
+  Search this many nodes only
+</ParamField>
+
+<ParamField path="movetime" type="Option<u64>">
+  Search for exactly this time in milliseconds
+</ParamField>
+
+<ParamField path="infinite" type="bool">
+  Search until stop command
+</ParamField>
+
+## Protocol Functions
+
+### parse_command()
+
+Parses a UCI command from a line of input.
+
+```rust
+pub fn parse_command(line: &str) -> UciCommand
+```
+
+<ParamField path="line" type="&str" required>
+  UCI command line
+</ParamField>
+
+**Returns:** Parsed `UciCommand` enum
+
+### move_to_uci()
+
+Converts a Move to UCI notation.
+
+```rust
+pub fn move_to_uci(mv: &Move) -> String
+```
+
+<ParamField path="mv" type="&Move" required>
+  Move to convert
+</ParamField>
+
+**Returns:** UCI move string (e.g., "e2e4", "e7e8q" for promotion)
+
+**Example:**
+```rust
+use lemonate::{Board, uci::move_to_uci};
+
+let board = Board::starting_position();
+let moves = board.generate_legal_moves();
+let mv = moves[0];
+
+let uci_str = move_to_uci(&mv);
+println!("Move: {}", uci_str); // e.g., "e2e4"
+```
+
+### parse_uci_move()
+
+Parses a UCI move string and finds the matching legal move.
+
+```rust
+pub fn parse_uci_move(s: &str, legal_moves: &[Move]) -> Option<Move>
+```
+
+<ParamField path="s" type="&str" required>
+  UCI move string (e.g., "e2e4")
+</ParamField>
+
+<ParamField path="legal_moves" type="&[Move]" required>
+  List of legal moves in the position
+</ParamField>
+
+**Returns:** `Some(Move)` if valid and legal, `None` otherwise
+
+**Example:**
+```rust
+use lemonate::{Board, uci::parse_uci_move};
+
+let board = Board::starting_position();
+let legal_moves = board.generate_legal_moves();
+
+if let Some(mv) = parse_uci_move("e2e4", &legal_moves) {
+    println!("Found move: {:?}", mv);
+}
+```
+
+### format_bestmove()
+
+Formats a bestmove response.
+
+```rust
+pub fn format_bestmove(mv: &Move) -> String
+```
+
+**Returns:** UCI bestmove string (e.g., "bestmove e2e4")
+
+### format_info()
+
+Formats a search info string.
+
+```rust
+pub fn format_info(result: &SearchResult, elapsed_ms: u128) -> String
+```
+
+<ParamField path="result" type="&SearchResult" required>
+  Search result to format
+</ParamField>
+
+<ParamField path="elapsed_ms" type="u128" required>
+  Elapsed time in milliseconds
+</ParamField>
+
+**Returns:** UCI info string with depth, score, nodes, nps, and PV
+
+**Example output:**
+```
+info depth 10 seldepth 15 score cp 25 nodes 125847 nps 523529 time 240 pv e2e4 e7e5 g1f3
+```
+
+### format_uci_id()
+
+Formats the UCI identification and options.
+
+```rust
+pub fn format_uci_id() -> String
+```
+
+**Returns:** UCI identification string
+
+## Integration Example
+
+Complete example from `src/main.rs`:
+
+```rust
+use lemonate::uci::UciEngine;
+
+fn main() {
+    let mut engine = UciEngine::new();
+    engine.run();
+}
+```
+
+## Using with Chess GUIs
+
+### Arena
+
+1. Download and install Arena Chess GUI
+2. Go to Engines → Install New Engine
+3. Select the Lemonate executable
+4. The engine will appear in the engine list
+
+### Cutechess
+
+1. Install Cutechess CLI
+2. Add engine configuration:
+```bash
+cutechess-cli \
+  -engine cmd=./lemonate name=Lemonate \
+  -engine cmd=stockfish name=Stockfish \
+  -each tc=40/60 -rounds 10
+```
+
+### Lichess Bot
+
+Integrate with `lichess-bot`:
+
+```yaml
+engine:
+  dir: "./"
+  name: "./lemonate"
+  protocol: "uci"
+  uci_options:
+    Hash: 256
+```
+
+## Testing UCI Commands
+
+You can test the UCI interface manually:
+
+```bash
+$ ./lemonate
+uci
+id name Lemonate
+id author Toby
+
+option name Hash type spin default 64 min 1 max 4096
+
+uciok
+isready
+readyok
+position startpos
+go depth 10
+info depth 1 seldepth 1 score cp 30 nodes 20 nps 20000 time 1 pv e2e4
+info depth 2 seldepth 4 score cp 15 nodes 89 nps 89000 time 1 pv e2e4 e7e5
+...
+bestmove e2e4
+quit
+```
+
+## Debug Mode
+
+Enable debug output:
+
+```
+debug on
+```
+
+The engine will output diagnostic messages to stderr when debug mode is enabled.

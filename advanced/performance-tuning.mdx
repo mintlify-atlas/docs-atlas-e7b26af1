@@ -1,0 +1,324 @@
+---
+title: "Performance Tuning"
+description: "Optimize Lemonate's performance with compiler flags, CPU features, and hash table configuration"
+---
+
+## Compiler Optimizations
+
+Lemonate is built with aggressive optimizations for maximum performance. The release profile in `Cargo.toml` uses several key settings:
+
+```toml
+[profile.release]
+opt-level = 3              # Maximum optimization level
+lto = "fat"                # Full link-time optimization
+codegen-units = 1          # Single codegen unit for better optimization
+panic = "abort"            # Smaller binary, faster panics
+strip = true               # Remove debug symbols
+overflow-checks = false    # Disable runtime overflow checks
+debug-assertions = false   # Disable debug assertions
+```
+
+<Tip>
+The benchmark profile inherits from release, ensuring consistent performance measurements:
+
+```toml
+[profile.bench]
+inherits = "release"
+```
+</Tip>
+
+## CPU-Specific Features
+
+For maximum performance, build with CPU-specific optimizations that enable hardware instructions for bit manipulation:
+
+```bash
+RUSTFLAGS="-C target-cpu=native -C target-feature=+bmi2,+popcnt" cargo build --release
+```
+
+### Key CPU Features
+
+<AccordionGroup>
+  <Accordion title="BMI2 (Bit Manipulation Instruction Set 2)">
+    Modern Intel and AMD CPUs support BMI2, which provides hardware instructions for efficient bit manipulation operations critical for chess move generation.
+    
+    **Benefits:**
+    - Faster bitboard operations
+    - Efficient parallel bit extraction
+    - Improved sliding piece move generation
+  </Accordion>
+  
+  <Accordion title="POPCNT (Population Count)">
+    Hardware instruction for counting set bits in a word, essential for bitboard manipulation.
+    
+    **Benefits:**
+    - Fast piece counting
+    - Efficient attack pattern generation
+    - Improved mobility evaluation
+  </Accordion>
+</AccordionGroup>
+
+<Warning>
+Building with `target-cpu=native` creates a binary optimized for your specific CPU. The resulting binary may not run on older processors. For distribution, consider `target-cpu=x86-64-v3` for broader compatibility.
+</Warning>
+
+## Transposition Table
+
+The transposition table is Lemonate's primary performance optimization, caching previously searched positions to avoid redundant work.
+
+### Default Configuration
+
+```rust
+use lemonate::search::transposition::{TranspositionTable, DEFAULT_TABLE_SIZE_MB};
+
+// Default: 64 MB
+let mut tt = TranspositionTable::new(DEFAULT_TABLE_SIZE_MB);
+
+assert_eq!(DEFAULT_TABLE_SIZE_MB, 64);
+```
+
+### Hash Size Tuning
+
+The optimal hash size depends on your use case and available memory:
+
+| Use Case | Recommended Size | Notes |
+|----------|------------------|-------|
+| Quick analysis | 64-128 MB | Fast startup, good for tactical positions |
+| Game play | 256-512 MB | Balanced performance for typical games |
+| Deep analysis | 1024-2048 MB | Maximum caching for long searches |
+| Server/Engine match | 2048-4096 MB | Professional engine play |
+
+```rust
+use lemonate::search::transposition::TranspositionTable;
+
+// Create a 512 MB hash table
+let mut tt = TranspositionTable::new(512);
+
+// Resize later if needed
+tt.resize(1024);  // Resize to 1 GB
+```
+
+<Warning>
+Resizing the transposition table clears all entries. Only resize between games or searches.
+</Warning>
+
+### Hash Table Implementation Details
+
+From `src/search/transposition.rs:118-147`:
+
+```rust
+pub struct TranspositionTable {
+    /// The hash table entries.
+    entries: Vec<TranspositionEntry>,
+    /// Number of entries (must be power of 2).
+    size: usize,
+    /// Mask for efficient index calculation (size - 1).
+    mask: usize,
+    /// Current search age for replacement decisions.
+    current_age: u8,
+}
+
+impl TranspositionTable {
+    pub fn new(size_mb: usize) -> Self {
+        let entry_size = std::mem::size_of::<TranspositionEntry>();
+        let bytes = size_mb.saturating_mul(1024 * 1024);
+        let num_entries = (bytes / entry_size).max(MIN_TABLE_SIZE);
+
+        // Round down to power of 2 for efficient masking.
+        let size = num_entries.next_power_of_two() >> 1;
+        let size = size.max(MIN_TABLE_SIZE);
+
+        Self {
+            entries: vec![TranspositionEntry::default(); size],
+            size,
+            mask: size - 1,
+            current_age: 0,
+        }
+    }
+}
+```
+
+<Tip>
+The table size is always rounded to a power of 2 for efficient indexing using bitwise AND operations.
+</Tip>
+
+## Search Depth vs Time Tradeoffs
+
+Search depth has an exponential relationship with time. Understanding this helps set realistic expectations:
+
+### Typical Search Times
+
+```rust
+use lemonate::board::Board;
+use lemonate::search::{SearchEngine, SearchLimits};
+
+let board = Board::starting_position();
+let mut engine = SearchEngine::new();
+
+// Quick tactical check (< 1 second)
+let result = engine.search(&board, SearchLimits::depth(5));
+
+// Shallow search (1-5 seconds)
+let result = engine.search(&board, SearchLimits::depth(7));
+
+// Medium search (5-30 seconds)
+let result = engine.search(&board, SearchLimits::depth(9));
+
+// Deep search (30+ seconds)
+let result = engine.search(&board, SearchLimits::depth(11));
+```
+
+### Effective Branching Factor
+
+Chess has an average branching factor of ~35, but effective branching with pruning is typically ~3-6:
+
+- **Depth 5**: ~1,000-8,000 nodes
+- **Depth 7**: ~10,000-100,000 nodes  
+- **Depth 9**: ~100,000-1,000,000 nodes
+- **Depth 11**: ~1,000,000-10,000,000 nodes
+
+<Steps>
+  <Step title="Start shallow">
+    Begin with depth 5-6 for quick feedback during development
+  </Step>
+  <Step title="Profile positions">
+    Use different depths to understand the position complexity
+  </Step>
+  <Step title="Scale appropriately">
+    Increase depth by 2 at a time and measure the time increase
+  </Step>
+</Steps>
+
+## Benchmark Information
+
+Lemonate includes performance benchmarks using the Criterion framework. From `benches/perft.rs`:
+
+```rust
+use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use lemonate::Board;
+
+fn perft(board: &Board, depth: u8) -> u64 {
+    if depth == 0 {
+        return 1;
+    }
+
+    let moves = board.generate_legal_moves();
+    if depth == 1 {
+        return moves.len() as u64;
+    }
+
+    let mut nodes = 0;
+    for mv in moves {
+        let mut board_copy = board.clone();
+        board_copy.make_move(mv);
+        nodes += perft(&board_copy, depth - 1);
+    }
+    nodes
+}
+
+fn bench_perft(c: &mut Criterion) {
+    let board = Board::from_fen(
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    ).unwrap();
+
+    c.bench_function("perft depth 4", |b| {
+        b.iter(|| perft(black_box(&board), 4))
+    });
+}
+
+criterion_group!(benches, bench_perft);
+criterion_main!(benches);
+```
+
+### Running Benchmarks
+
+```bash
+# Run all benchmarks
+cargo bench
+
+# Run with optimized build flags
+RUSTFLAGS="-C target-cpu=native -C target-feature=+bmi2,+popcnt" cargo bench
+
+# Save baseline for comparison
+cargo bench --bench perft -- --save-baseline master
+
+# Compare against baseline
+cargo bench --bench perft -- --baseline master
+```
+
+## Profile Settings for Different Use Cases
+
+### Quick Analysis
+
+```rust
+use lemonate::search::{SearchEngine, SearchLimits};
+use lemonate::search::transposition::TranspositionTable;
+
+let mut engine = SearchEngine::new();
+engine.set_hash_size(64);  // Small hash for quick startup
+
+// Time-based search for interactive use
+let result = engine.search(&board, SearchLimits::movetime(1000)); // 1 second
+```
+
+### Engine vs Engine
+
+```rust
+let mut engine = SearchEngine::new();
+engine.set_hash_size(1024);  // Large hash for deep searches
+
+// Game clock with increment
+let result = engine.search(
+    &board,
+    SearchLimits::game_clock(
+        300_000,  // 5 minutes remaining
+        2_000,    // 2 second increment
+        None      // No moves-to-go
+    )
+);
+```
+
+### Position Analysis
+
+```rust
+let mut engine = SearchEngine::new();
+engine.set_hash_size(2048);  // Maximum caching
+
+// Fixed depth for reproducible analysis
+let result = engine.search(&board, SearchLimits::depth(12));
+```
+
+### Tactical Puzzle Solving
+
+```rust
+let mut engine = SearchEngine::new();
+engine.set_hash_size(256);
+
+// Node limit to prevent hanging on difficult positions
+let result = engine.search(
+    &board,
+    SearchLimits::depth(15).with_nodes(10_000_000)
+);
+```
+
+## Monitoring Performance
+
+Track hash table efficiency and search statistics:
+
+```rust
+use lemonate::search::{SearchEngine, SearchLimits};
+
+let mut engine = SearchEngine::new();
+let result = engine.search(&board, SearchLimits::depth(10));
+
+println!("Nodes searched: {}", result.stats.nodes);
+println!("Selective depth: {}", result.stats.seldepth);
+println!("NPS: {}", result.stats.nps(1000)); // Nodes per second
+
+// Hash table usage (0-1000 permille)
+let tt = engine.transposition_table();
+println!("Hash usage: {}‰", tt.hashfull());
+```
+
+<Tip>
+A hashfull value of 800-950‰ (80-95%) indicates good hash utilization. Values consistently at 1000‰ suggest you need a larger hash table.
+</Tip>

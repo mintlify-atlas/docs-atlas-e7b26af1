@@ -1,0 +1,444 @@
+---
+title: "Opening Books"
+description: "Use Polyglot opening books to guide Lemonate's opening play"
+---
+
+## Polyglot Opening Book Support
+
+Lemonate supports the Polyglot `.bin` opening book format, the de facto standard for chess engines. Polyglot books provide access to a large ecosystem of pre-built opening repertoires.
+
+### What is Polyglot?
+
+Polyglot is a binary format that stores chess positions and their book moves with weights indicating move popularity and strength. The format uses:
+
+- **Zobrist hashing** for position identification
+- **Move encoding** in a compact 16-bit format
+- **Weight system** for move selection
+- **Binary search** for efficient lookups
+
+## Quick Start
+
+```rust
+use lemonate::book::BookManager;
+use lemonate::board::Board;
+
+let mut manager = BookManager::new();
+
+// Load a Polyglot book
+manager.load("path/to/book.bin")?;
+
+// Get a book move for the current position
+let board = Board::starting_position();
+if let Some(mv) = manager.probe(&board) {
+    println!("Book suggests: {:?}", mv);
+}
+```
+
+## Book Structure
+
+Each book entry is exactly 16 bytes:
+
+```rust
+#[derive(Clone, Copy, Debug)]
+pub struct BookEntry {
+    /// Polyglot Zobrist hash of the position (8 bytes)
+    pub key: u64,
+    /// Encoded move in Polyglot format (2 bytes)
+    pub raw_move: u16,
+    /// Move weight - higher = more frequently played (2 bytes)
+    pub weight: u16,
+    /// Learn data, usually unused (4 bytes)
+    pub learn: u32,
+}
+```
+
+From `src/book/mod.rs:31-42`:
+
+```rust
+pub struct BookEntry {
+    pub key: u64,
+    pub raw_move: u16,
+    pub weight: u16,
+    pub learn: u32,
+}
+```
+
+## Loading Books
+
+### Basic Loading
+
+```rust
+use lemonate::book::BookManager;
+use std::path::Path;
+
+let mut manager = BookManager::new();
+
+// Load from path
+match manager.load("opening_books/Perfect2021.bin") {
+    Ok(()) => println!("Loaded {} entries", manager.len()),
+    Err(e) => eprintln!("Failed to load book: {}", e),
+}
+
+if manager.is_loaded() {
+    println!("Book ready with {} positions", manager.len());
+}
+```
+
+### Book Loading Implementation
+
+From `src/book/mod.rs:80-101`:
+
+```rust
+pub fn load<P: AsRef<Path>>(&mut self, path: P) -> io::Result<()> {
+    let file = File::open(path)?;
+    let mut reader = BufReader::new(file);
+    let mut buf = [0u8; 16];
+
+    self.entries.clear();
+
+    while reader.read_exact(&mut buf).is_ok() {
+        let entry = BookEntry {
+            key: u64::from_be_bytes(buf[0..8].try_into().unwrap()),
+            raw_move: u16::from_be_bytes(buf[8..10].try_into().unwrap()),
+            weight: u16::from_be_bytes(buf[10..12].try_into().unwrap()),
+            learn: u32::from_be_bytes(buf[12..16].try_into().unwrap()),
+        };
+        self.entries.push(entry);
+    }
+
+    // Sort by key for binary search
+    self.entries.sort_by_key(|e| e.key);
+
+    Ok(())
+}
+```
+
+<Tip>
+Entries are automatically sorted by Zobrist hash for efficient binary search during probing.
+</Tip>
+
+## Probing the Book
+
+### Get a Single Move
+
+```rust
+use lemonate::book::{BookManager, BookMoveSelection};
+use lemonate::board::Board;
+
+let mut manager = BookManager::new();
+manager.load("book.bin")?;
+
+// Default: weighted random selection
+let board = Board::starting_position();
+if let Some(mv) = manager.probe(&board) {
+    board.make_move(mv);
+}
+```
+
+### Move Selection Strategies
+
+```rust
+use lemonate::book::BookMoveSelection;
+
+// Always play the highest-weighted move
+manager.selection = BookMoveSelection::Best;
+
+// Play moves weighted by their book weight (default)
+manager.selection = BookMoveSelection::WeightedRandom;
+
+// Choose uniformly at random from all book moves
+manager.selection = BookMoveSelection::UniformRandom;
+```
+
+From `src/book/mod.rs:45-54`:
+
+```rust
+#[derive(Clone, Copy, Debug, Default)]
+pub enum BookMoveSelection {
+    /// Select randomly weighted by move weight (default)
+    #[default]
+    WeightedRandom,
+    /// Always select the move with highest weight
+    Best,
+    /// Select uniformly at random among all book moves
+    UniformRandom,
+}
+```
+
+### Get All Book Moves
+
+```rust
+let board = Board::starting_position();
+let moves = manager.probe_all(&board);
+
+// Moves are sorted by weight (highest first)
+for (mv, weight) in moves {
+    println!("Move: {:?}, Weight: {}", mv, weight);
+}
+```
+
+## Polyglot Hashing
+
+Polyglot uses a different Zobrist hash than Lemonate's internal hash. The implementation is in `src/book/polyglot_hash.rs`:
+
+### Hash Computation
+
+```rust
+use lemonate::book::polyglot_hash;
+use lemonate::board::Board;
+
+let board = Board::starting_position();
+let hash = polyglot_hash(&board);
+
+// Known hash for starting position
+assert_eq!(hash, 0x463B96181691FC9C);
+```
+
+### Polyglot Random Values
+
+From `src/book/polyglot_hash.rs:18-217`:
+
+```rust
+/// The 781 Polyglot random values from the official specification.
+const POLYGLOT_RANDOM: [u64; 781] = [
+    // 768 for pieces (12 piece types × 64 squares)
+    0x9D39247E33776D41, 0x2AF7398005AAA5C7, // ...
+    // 4 for castling rights (KQkq) at indices 768-771
+    // 8 for en passant files (a-h) at indices 772-779
+    // 1 for side to move at index 780
+];
+```
+
+### Hash Structure
+
+The hash includes:
+
+<Steps>
+  <Step title="Pieces">
+    XOR hash values for each piece on the board (768 values)
+  </Step>
+  <Step title="Castling Rights">
+    XOR values for each castling right (indices 768-771)
+  </Step>
+  <Step title="En Passant">
+    XOR file value only if en passant capture is possible (indices 772-779)
+  </Step>
+  <Step title="Side to Move">
+    XOR if White to move (index 780)
+  </Step>
+</Steps>
+
+From `src/book/polyglot_hash.rs:223-273`:
+
+```rust
+pub fn polyglot_hash(board: &Board) -> u64 {
+    let mut hash = 0u64;
+
+    // Hash pieces using Polyglot's color-interleaved indexing
+    for color in [Color::Black, Color::White] {
+        for piece_type in [
+            PieceType::Pawn, PieceType::Knight, PieceType::Bishop,
+            PieceType::Rook, PieceType::Queen, PieceType::King,
+        ] {
+            let poly_piece = polyglot_piece_index(piece_type, color);
+            let mut bb = board.piece_bitboard(color, piece_type);
+            while let Some(sq) = bb.pop_lsb() {
+                let index = 64 * poly_piece + 8 * sq.rank() + sq.file();
+                hash ^= POLYGLOT_RANDOM[index];
+            }
+        }
+    }
+
+    // Hash castling rights
+    let cr = board.castling_rights();
+    if cr.white_kingside() { hash ^= POLYGLOT_RANDOM[768]; }
+    if cr.white_queenside() { hash ^= POLYGLOT_RANDOM[769]; }
+    if cr.black_kingside() { hash ^= POLYGLOT_RANDOM[770]; }
+    if cr.black_queenside() { hash ^= POLYGLOT_RANDOM[771]; }
+
+    // Hash en passant (only if capture is actually possible)
+    if let Some(ep_sq) = board.en_passant_square() {
+        if can_capture_en_passant(board, ep_sq) {
+            hash ^= POLYGLOT_RANDOM[772 + ep_sq.file()];
+        }
+    }
+
+    // Hash side to move (only when white to move)
+    if board.side_to_move() == Color::White {
+        hash ^= POLYGLOT_RANDOM[780];
+    }
+
+    hash
+}
+```
+
+<Warning>
+Polyglot uses color-interleaved piece indexing: 0=black pawn, 1=white pawn, 2=black knight, 3=white knight, etc. This differs from most chess engine implementations.
+</Warning>
+
+## Integration with Search
+
+### Book-First Strategy
+
+```rust
+use lemonate::book::BookManager;
+use lemonate::search::{SearchEngine, SearchLimits};
+
+let mut book = BookManager::new();
+book.load("opening.bin")?;
+
+let mut engine = SearchEngine::new();
+let mut board = Board::starting_position();
+
+loop {
+    // Try book first
+    let mv = if let Some(book_move) = book.probe(&board) {
+        println!("Using book move");
+        book_move
+    } else {
+        // Out of book - search
+        println!("Out of book, searching...");
+        let result = engine.search(&board, SearchLimits::depth(10));
+        result.best_move.expect("No legal moves")
+    };
+    
+    board.make_move(mv);
+}
+```
+
+### Book with Fallback Depth
+
+```rust
+use lemonate::book::BookMoveSelection;
+
+book.selection = BookMoveSelection::Best;
+
+// Use book for first N moves, then switch to search
+let mut move_count = 0;
+const MAX_BOOK_MOVES: usize = 15;
+
+let mv = if move_count < MAX_BOOK_MOVES {
+    book.probe(&board)
+        .unwrap_or_else(|| {
+            engine.search(&board, SearchLimits::depth(8))
+                .best_move.unwrap()
+        })
+} else {
+    engine.search(&board, SearchLimits::depth(10))
+        .best_move.unwrap()
+};
+
+move_count += 1;
+```
+
+### Analyzing Book Quality
+
+```rust
+let board = Board::starting_position();
+let all_moves = book.probe_all(&board);
+
+println!("Book has {} moves for this position:", all_moves.len());
+
+let total_weight: u32 = all_moves.iter().map(|(_, w)| *w as u32).sum();
+
+for (mv, weight) in all_moves {
+    let percentage = (weight as f64 / total_weight as f64) * 100.0;
+    println!("  {:?}: {} ({:.1}%)", mv, weight, percentage);
+}
+```
+
+## Popular Opening Books
+
+### Recommended Books
+
+- **Perfect2021.bin** - Large GM games database
+- **Human.bin** - Human games, more varied
+- **Computer.bin** - Engine games, sharper lines
+- **ProDeo.bin** - Balanced, well-tested repertoire
+
+### Creating Custom Books
+
+You can create custom Polyglot books from PGN files using tools like:
+
+- **polyglot** - Official Polyglot suite
+- **pgn-extract** - PGN manipulation and book creation
+- **BookBuilder** - GUI book creation tool
+
+<CodeGroup>
+```bash polyglot
+# Create book from PGN
+polyglot make-book -pgn games.pgn -bin output.bin -min-game 5
+```
+
+```bash pgn-extract  
+# Filter and create book
+pgn-extract -R -s -C -N -V --fencomments -b output.bin games.pgn
+```
+</CodeGroup>
+
+## Complete Example
+
+Here's a complete opening book integration:
+
+```rust
+use lemonate::book::{BookManager, BookMoveSelection};
+use lemonate::board::Board;
+use lemonate::search::{SearchEngine, SearchLimits};
+
+struct BookEngine {
+    book: BookManager,
+    engine: SearchEngine,
+    max_book_ply: usize,
+    current_ply: usize,
+}
+
+impl BookEngine {
+    fn new(book_path: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut book = BookManager::new();
+        book.load(book_path)?;
+        book.selection = BookMoveSelection::WeightedRandom;
+        
+        Ok(Self {
+            book,
+            engine: SearchEngine::new(),
+            max_book_ply: 20,
+            current_ply: 0,
+        })
+    }
+    
+    fn get_move(&mut self, board: &Board) -> Option<lemonate::board::Move> {
+        // Try book if within ply limit
+        if self.current_ply < self.max_book_ply {
+            if let Some(mv) = self.book.probe(board) {
+                self.current_ply += 1;
+                return Some(mv);
+            }
+        }
+        
+        // Fall back to search
+        let result = self.engine.search(board, SearchLimits::depth(10));
+        self.current_ply += 1;
+        result.best_move
+    }
+    
+    fn reset(&mut self) {
+        self.current_ply = 0;
+        self.engine.new_game();
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut book_engine = BookEngine::new("Perfect2021.bin")?;
+    let mut board = Board::starting_position();
+    
+    while !board.is_game_over() {
+        if let Some(mv) = book_engine.get_move(&board) {
+            board.make_move(mv);
+        } else {
+            break; // No legal moves
+        }
+    }
+    
+    Ok(())
+}
+```

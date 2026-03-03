@@ -1,0 +1,322 @@
+---
+title: 'Board'
+description: 'Chess board representation and move generation API'
+icon: 'chess-board'
+---
+
+## Overview
+
+The `Board` struct represents a chess position with bitboard-based piece tracking, Zobrist hashing, and move generation.
+
+## Creating Boards
+
+### Board::new()
+
+Creates an empty board with no pieces.
+
+```rust
+pub fn new() -> Self
+```
+
+**Example:**
+```rust
+use lemonate::Board;
+
+let board = Board::new();
+```
+
+### Board::starting_position()
+
+Creates a board with the standard chess starting position.
+
+```rust
+pub fn starting_position() -> Self
+```
+
+**Example:**
+```rust
+use lemonate::Board;
+
+let board = Board::starting_position();
+```
+
+### Board::from_fen()
+
+Creates a board from a FEN (Forsyth-Edwards Notation) string.
+
+```rust
+pub fn from_fen(fen: &str) -> Result<Self, FenError>
+```
+
+<ParamField path="fen" type="&str" required>
+  FEN string representing the position (e.g., `"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"`)
+</ParamField>
+
+**Returns:** `Result<Board, FenError>` - Board on success, or FenError on invalid input
+
+**Example:**
+```rust
+use lemonate::Board;
+
+let board = Board::from_fen(
+    "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+).unwrap();
+```
+
+## Position Queries
+
+### piece_at()
+
+Returns the piece at a given square, if any.
+
+```rust
+pub fn piece_at(&self, square: Square) -> Option<Piece>
+```
+
+<ParamField path="square" type="Square" required>
+  The square to query
+</ParamField>
+
+**Example:**
+```rust
+use lemonate::{Board, Square};
+
+let board = Board::starting_position();
+let e2 = Square::from_algebraic("e2").unwrap();
+let piece = board.piece_at(e2);
+```
+
+### place_piece()
+
+Places a piece on the board at the specified square.
+
+```rust
+pub fn place_piece(&mut self, square: Square, piece: Piece)
+```
+
+<ParamField path="square" type="Square" required>
+  Destination square
+</ParamField>
+
+<ParamField path="piece" type="Piece" required>
+  Piece to place
+</ParamField>
+
+### position_hash()
+
+Returns the Zobrist hash of the current position.
+
+```rust
+pub fn position_hash(&self) -> u64
+```
+
+**Returns:** 64-bit hash value unique to this position
+
+### side_to_move()
+
+Returns the color of the side to move.
+
+```rust
+pub fn side_to_move(&self) -> Color
+```
+
+**Returns:** `Color::White` or `Color::Black`
+
+### castling_rights()
+
+Returns the current castling rights for both sides.
+
+```rust
+pub fn castling_rights(&self) -> CastlingRights
+```
+
+**Returns:** CastlingRights structure containing kingside/queenside rights for both colors
+
+### en_passant_square()
+
+Returns the en passant target square, if any.
+
+```rust
+pub fn en_passant_square(&self) -> Option<Square>
+```
+
+**Returns:** `Some(Square)` if en passant is possible, `None` otherwise
+
+## Bitboard Access
+
+### piece_bitboard()
+
+Returns a bitboard of all pieces of a specific type and color.
+
+```rust
+pub fn piece_bitboard(&self, color: Color, piece_type: PieceType) -> Bitboard
+```
+
+<ParamField path="color" type="Color" required>
+  Color of pieces (White or Black)
+</ParamField>
+
+<ParamField path="piece_type" type="PieceType" required>
+  Type of piece (Pawn, Knight, Bishop, Rook, Queen, King)
+</ParamField>
+
+**Example:**
+```rust
+use lemonate::{Board, Color, PieceType};
+
+let board = Board::starting_position();
+let white_pawns = board.piece_bitboard(Color::White, PieceType::Pawn);
+println!("White has {} pawns", white_pawns.count_pieces());
+```
+
+### color_bitboard()
+
+Returns a bitboard of all pieces of a given color.
+
+```rust
+pub fn color_bitboard(&self, color: Color) -> Bitboard
+```
+
+<ParamField path="color" type="Color" required>
+  Color to query (White or Black)
+</ParamField>
+
+### all_pieces()
+
+Returns a bitboard containing all pieces on the board.
+
+```rust
+pub fn all_pieces(&self) -> Bitboard
+```
+
+## Move Generation
+
+### generate_legal_moves()
+
+Generates all legal moves in the current position.
+
+```rust
+pub fn generate_legal_moves(&self) -> Vec<Move>
+```
+
+**Returns:** Vector of all legal moves
+
+**Example:**
+```rust
+use lemonate::Board;
+
+let board = Board::starting_position();
+let moves = board.generate_legal_moves();
+println!("Found {} legal moves", moves.len());
+```
+
+### make_move()
+
+Makes a move on the board, updating all state.
+
+```rust
+pub fn make_move(&mut self, mv: Move)
+```
+
+<ParamField path="mv" type="Move" required>
+  The move to make (must be legal)
+</ParamField>
+
+**Example:**
+```rust
+use lemonate::Board;
+
+let mut board = Board::starting_position();
+let moves = board.generate_legal_moves();
+if let Some(mv) = moves.first() {
+    board.make_move(*mv);
+}
+```
+
+### unmake_move()
+
+Unmakes the last move, restoring the previous position.
+
+```rust
+pub fn unmake_move(&mut self)
+```
+
+<Tip>
+You must call `enable_history()` on the board before making moves if you want to unmake them.
+</Tip>
+
+**Example:**
+```rust
+use lemonate::Board;
+
+let mut board = Board::starting_position();
+board.enable_history();
+
+let moves = board.generate_legal_moves();
+if let Some(mv) = moves.first() {
+    board.make_move(*mv);
+    // ... do something ...
+    board.unmake_move(); // Back to starting position
+}
+```
+
+## Position Analysis
+
+### is_in_check()
+
+Checks if the side to move is in check.
+
+```rust
+pub fn is_in_check(&self) -> bool
+```
+
+**Returns:** `true` if the king is under attack, `false` otherwise
+
+**Example:**
+```rust
+use lemonate::Board;
+
+let board = Board::from_fen(
+    "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2"
+).unwrap();
+
+if board.is_in_check() {
+    println!("King is in check!");
+}
+```
+
+### is_checkmate()
+
+Checks if the current position is checkmate.
+
+```rust
+pub fn is_checkmate(&self) -> bool
+```
+
+### is_stalemate()
+
+Checks if the current position is stalemate.
+
+```rust
+pub fn is_stalemate(&self) -> bool
+```
+
+### is_game_over()
+
+Checks if the game is over (checkmate or stalemate).
+
+```rust
+pub fn is_game_over(&self) -> bool
+```
+
+## FenError
+
+Error types returned by `from_fen()`:
+
+- `InvalidFormat` - FEN string doesn't have 6 space-separated fields
+- `InvalidPiecePlacement` - Invalid piece placement section
+- `InvalidActiveColor` - Active color must be 'w' or 'b'
+- `InvalidCastlingRights` - Invalid castling rights format
+- `InvalidPiece` - Invalid piece character
+- `InvalidHalfMove` - Invalid halfmove clock
+- `InvalidFullMove` - Invalid fullmove number

@@ -1,0 +1,295 @@
+---
+title: "Board Representation"
+description: "Learn how Lemonate efficiently represents chess positions using bitboards and Zobrist hashing"
+icon: "chess-board"
+---
+
+## Overview
+
+Lemonate uses a **hybrid board representation** combining bitboards for fast move generation with a mailbox array for quick piece lookup. This approach provides the best of both worlds: bitboard speed for sliding pieces and O(1) piece queries.
+
+## Bitboard Fundamentals
+
+A bitboard is a 64-bit integer where each bit represents a square on the chess board. Bit 0 is a1, bit 1 is b1, ..., bit 63 is h8.
+
+```rust ~/workspace/source/src/bitboard/core.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Bitboard(pub u64);
+
+impl Bitboard {
+    pub const EMPTY: Self = Self(0);
+    pub const FULL: Self = Self(u64::MAX);
+
+    #[inline(always)]
+    pub fn is_set(self, square: Square) -> bool {
+        let bitmask = 1u64 << square.index();
+        self.0 & bitmask != 0
+    }
+
+    #[inline(always)]
+    pub fn set(&mut self, square: Square) {
+        let bitmask = 1u64 << square.index();
+        self.0 |= bitmask
+    }
+}
+```
+
+### Bitboard Operations
+
+Bitboards support efficient operations using bitwise operators:
+
+- **Union** (`|`): Combine two sets of squares
+- **Intersection** (`&`): Find common squares
+- **XOR** (`^`): Symmetric difference, useful for toggling pieces
+- **NOT** (`!`): Complement, invert all squares
+
+```rust ~/workspace/source/src/bitboard/core.rs
+impl std::ops::BitOr for Bitboard {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+```
+
+### Population Count and LSB Extraction
+
+Two critical operations for bitboard engines:
+
+```rust ~/workspace/source/src/bitboard/core.rs
+#[inline(always)]
+pub fn count_pieces(&self) -> u32 {
+    self.0.count_ones()
+}
+
+#[inline(always)]
+pub fn pop_lsb(&mut self) -> Option<Square> {
+    if self.is_empty() {
+        None
+    } else {
+        let square_index = self.0.trailing_zeros() as usize;
+        self.0 &= self.0.wrapping_sub(1);
+        Some(Square::from_index(square_index))
+    }
+}
+```
+
+<Note>
+The `pop_lsb` method uses the trick `x & (x - 1)` to clear the least significant bit, enabling efficient iteration over set bits.
+</Note>
+
+### Predefined Bitboards
+
+Lemonate defines constants for ranks and files:
+
+```rust ~/workspace/source/src/bitboard/core.rs
+pub const FILE_A: Bitboard = Bitboard(0x0101010101010101);
+pub const FILE_H: Bitboard = Bitboard(0x8080808080808080);
+
+pub const RANK_1: Bitboard = Bitboard(0x00000000000000FF);
+pub const RANK_8: Bitboard = Bitboard(0xFF00000000000000);
+
+pub const FILES: [Bitboard; 8] = [
+    FILE_A, FILE_B, FILE_C, FILE_D, FILE_E, FILE_F, FILE_G, FILE_H,
+];
+```
+
+## Board Structure
+
+The main `Board` struct combines multiple representation strategies:
+
+```rust ~/workspace/source/src/board/mod.rs
+#[repr(align(64))]
+#[derive(Clone, Debug)]
+pub struct Board {
+    // Bitboards by piece type and color
+    piece_bitboards: [[Bitboard; 6]; 2],
+    // Aggregated bitboards by color
+    color_bitboard: [Bitboard; 2],
+    // Combined occupancy bitboard
+    all_pieces: Bitboard,
+
+    // Game state
+    side_to_move: Color,
+    castling_rights: CastlingRights,
+    en_passant_square: Option<Square>,
+    halfmove_clock: u16,
+    fullmove_number: u16,
+
+    // Zobrist hash for position identification
+    position_hash: u64,
+
+    // Move history for make/unmake
+    move_history: Option<Vec<(Move, BoardState)>>,
+
+    // Mailbox for O(1) piece lookup
+    mailbox: [Option<Piece>; 64],
+}
+```
+
+<Info>
+The `#[repr(align(64))]` attribute ensures the board is cache-line aligned for better performance.
+</Info>
+
+### Piece Lookup Methods
+
+The board provides multiple ways to query pieces:
+
+```rust ~/workspace/source/src/board/mod.rs
+#[inline(always)]
+pub fn piece_at(&self, square: Square) -> Option<Piece> {
+    unsafe { *self.mailbox.get_unchecked(square.index()) }
+}
+
+pub fn piece_bitboard(&self, color: Color, piece_type: PieceType) -> Bitboard {
+    self.piece_bitboards[color as usize][piece_type as usize]
+}
+
+pub fn color_bitboard(&self, color: Color) -> Bitboard {
+    self.color_bitboard[color as usize]
+}
+```
+
+## Zobrist Hashing
+
+Zobrist hashing provides a unique 64-bit identifier for each position, enabling efficient transposition table lookups.
+
+### Hash Generation
+
+The hash is computed using pre-generated random numbers:
+
+```rust ~/workspace/source/src/board/zobrist.rs
+const MAX_ZOBRIST_LEN: usize = 800;
+
+const fn generate_zobrist_tables() -> [u64; MAX_ZOBRIST_LEN] {
+    let mut table = [0u64; MAX_ZOBRIST_LEN];
+    let mut seed = 0x123456789abcdef0u64;
+    let mut i = 0;
+
+    while i < MAX_ZOBRIST_LEN {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        table[i] = seed;
+        i += 1;
+    }
+
+    table
+}
+
+static ZOBRIST_TABLE: [u64; MAX_ZOBRIST_LEN] = generate_zobrist_tables();
+```
+
+### Hash Components
+
+The position hash includes:
+
+1. **Piece positions** (indices 0-767): 64 squares × 12 piece types
+2. **Castling rights** (indices 768-771): 4 castling combinations
+3. **En passant file** (indices 772-779): 8 files
+4. **Side to move** (index 780): Black/White
+
+```rust ~/workspace/source/src/board/zobrist.rs
+pub fn zobrist_piece_hash(square: Square, piece: Piece) -> u64 {
+    let piece_type = piece.piece_type as usize;
+    let color = piece.color as usize;
+    let square_idx = square.index();
+
+    let index = square_idx * 12 + piece_type * 2 + color;
+    ZOBRIST_TABLE[index]
+}
+
+pub fn zobrist_side_to_move_hash() -> u64 {
+    ZOBRIST_TABLE[SIDE_TO_MOVE_OFFSET]
+}
+```
+
+### Incremental Updates
+
+Hashes are updated incrementally during move making using XOR:
+
+```rust ~/workspace/source/src/board/mod.rs
+pub fn place_piece(&mut self, square: Square, piece: Piece) {
+    self.piece_bitboards[piece.color as usize][piece.piece_type as usize].set(square);
+    self.color_bitboard[piece.color as usize].set(square);
+    self.all_pieces.set(square);
+    self.mailbox[square.index()] = Some(piece);
+
+    // Incrementally update hash
+    self.position_hash ^= zobrist_piece_hash(square, piece);
+}
+```
+
+<Tip>
+XOR has the property that `A ^ B ^ B = A`, allowing both adding and removing pieces with the same operation.
+</Tip>
+
+## FEN Parsing
+
+Lemonate supports Forsyth–Edwards Notation for position input:
+
+```rust ~/workspace/source/src/board/fen.rs
+impl Board {
+    pub fn from_fen(fen: &str) -> Result<Self, FenError> {
+        let parts: Vec<&str> = fen.split_whitespace().collect();
+        if parts.len() != 6 {
+            return Err(FenError::InvalidFormat);
+        }
+
+        let mut board = Board::new();
+        board.parse_piece_placement(parts[0])?;
+
+        board.side_to_move = match parts[1] {
+            "w" => Color::White,
+            "b" => Color::Black,
+            _ => return Err(FenError::InvalidActiveColor),
+        };
+
+        board.castling_rights = CastlingRights::from_fen(parts[2])?;
+        board.en_passant_square = if parts[3] == "-" {
+            None
+        } else {
+            Some(Square::from_algebraic(parts[3])?)
+        };
+
+        board.halfmove_clock = parts[4].parse().map_err(|_| FenError::InvalidHalfMove)?;
+        board.fullmove_number = parts[5].parse().map_err(|_| FenError::InvalidFullMove)?;
+
+        Ok(board)
+    }
+}
+```
+
+### Example Usage
+
+```rust
+use lemonate::Board;
+
+// Create starting position
+let board = Board::from_fen(
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+)?;
+
+// Or use the convenience method
+let board = Board::starting_position();
+```
+
+## Performance Characteristics
+
+| Operation | Time Complexity | Notes |
+|-----------|----------------|-------|
+| Piece lookup | O(1) | Using mailbox array |
+| Get all pieces of type | O(1) | Using piece bitboards |
+| Count pieces | O(1) | Hardware `popcnt` instruction |
+| Iterate over pieces | O(k) | k = number of pieces |
+| Hash update | O(1) | XOR operation |
+| Hash collision | ~0% | 64-bit hash space |
+
+<Check>
+**Key Takeaways**
+
+- Bitboards enable parallel square operations using bitwise logic
+- Hybrid representation provides both speed and convenience
+- Zobrist hashing allows instant position comparison
+- FEN support makes position setup easy
+</Check>

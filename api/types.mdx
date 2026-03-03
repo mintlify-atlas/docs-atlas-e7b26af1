@@ -1,0 +1,439 @@
+---
+title: 'Core Types'
+description: 'Fundamental chess types: Color, Piece, Square, Move, and CastlingRights'
+icon: 'shapes'
+---
+
+## Color
+
+Represents the color of a piece or player.
+
+```rust
+pub enum Color {
+    White,
+    Black,
+}
+```
+
+### Methods
+
+#### opposite()
+
+Returns the opposite color.
+
+```rust
+pub fn opposite(self) -> Self
+```
+
+**Example:**
+```rust
+use lemonate::Color;
+
+let color = Color::White;
+assert_eq!(color.opposite(), Color::Black);
+```
+
+## Piece Types
+
+### PieceType
+
+The type of a chess piece.
+
+```rust
+pub enum PieceType {
+    Pawn,
+    Knight,
+    Bishop,
+    Rook,
+    Queen,
+    King,
+}
+```
+
+### Piece
+
+A chess piece with color and type.
+
+```rust
+pub struct Piece {
+    pub piece_type: PieceType,
+    pub color: Color,
+}
+```
+
+#### from_fen_char()
+
+Creates a piece from a FEN character.
+
+```rust
+pub fn from_fen_char(ch: char) -> Result<Self, FenError>
+```
+
+<ParamField path="ch" type="char" required>
+  FEN piece character (P/N/B/R/Q/K for white, p/n/b/r/q/k for black)
+</ParamField>
+
+**Returns:** `Result<Piece, FenError>`
+
+**Example:**
+```rust
+use lemonate::{Piece, Color, PieceType};
+
+let piece = Piece::from_fen_char('K').unwrap();
+assert_eq!(piece.color, Color::White);
+assert_eq!(piece.piece_type, PieceType::King);
+
+let piece = Piece::from_fen_char('n').unwrap();
+assert_eq!(piece.color, Color::Black);
+assert_eq!(piece.piece_type, PieceType::Knight);
+```
+
+## Square
+
+Represents a square on the chess board (0-63).
+
+```rust
+pub struct Square(u8);
+```
+
+### Constructors
+
+#### from_coords()
+
+Creates a square from file and rank coordinates.
+
+```rust
+pub const fn from_coords(file: u8, rank: u8) -> Self
+```
+
+<ParamField path="file" type="u8" required>
+  File (0-7, where 0=a, 7=h)
+</ParamField>
+
+<ParamField path="rank" type="u8" required>
+  Rank (0-7, where 0=1, 7=8)
+</ParamField>
+
+**Example:**
+```rust
+use lemonate::Square;
+
+let e4 = Square::from_coords(4, 3); // e4
+assert_eq!(e4.file(), 4);
+assert_eq!(e4.rank(), 3);
+```
+
+#### from_index()
+
+Creates a square from a 0-63 index.
+
+```rust
+pub const fn from_index(index: usize) -> Self
+```
+
+<ParamField path="index" type="usize" required>
+  Square index (0=a1, 63=h8)
+</ParamField>
+
+#### from_algebraic()
+
+Parses a square from algebraic notation.
+
+```rust
+pub fn from_algebraic(s: &str) -> Result<Self, FenError>
+```
+
+<ParamField path="s" type="&str" required>
+  Algebraic notation (e.g., "e4", "a1", "h8")
+</ParamField>
+
+**Returns:** `Result<Square, FenError>`
+
+**Example:**
+```rust
+use lemonate::Square;
+
+let e4 = Square::from_algebraic("e4").unwrap();
+assert_eq!(e4.file(), 4);
+assert_eq!(e4.rank(), 3);
+
+let a1 = Square::from_algebraic("a1").unwrap();
+assert_eq!(a1.index(), 0);
+```
+
+### Methods
+
+#### file()
+
+Returns the file (0-7).
+
+```rust
+pub const fn file(self) -> u8
+```
+
+#### rank()
+
+Returns the rank (0-7).
+
+```rust
+pub const fn rank(self) -> u8
+```
+
+#### index()
+
+Returns the square index (0-63).
+
+```rust
+pub const fn index(self) -> usize
+```
+
+#### to_algebraic()
+
+Converts the square to algebraic notation.
+
+```rust
+pub fn to_algebraic(self) -> String
+```
+
+**Returns:** String like "e4", "a1", "h8"
+
+**Example:**
+```rust
+use lemonate::Square;
+
+let e4 = Square::from_coords(4, 3);
+assert_eq!(e4.to_algebraic(), "e4");
+
+let h8 = Square::from_coords(7, 7);
+assert_eq!(h8.to_algebraic(), "h8");
+```
+
+## Move
+
+Represents a chess move.
+
+```rust
+pub struct Move {
+    pub from: Square,
+    pub to: Square,
+    pub move_type: MoveType,
+    pub piece: Piece,
+    pub captured: Option<Piece>,
+}
+```
+
+<ResponseField name="from" type="Square">
+  Origin square
+</ResponseField>
+
+<ResponseField name="to" type="Square">
+  Destination square
+</ResponseField>
+
+<ResponseField name="move_type" type="MoveType">
+  Type of move (Normal, Capture, EnPassant, Castle, Promotion)
+</ResponseField>
+
+<ResponseField name="piece" type="Piece">
+  Piece being moved
+</ResponseField>
+
+<ResponseField name="captured" type="Option<Piece>">
+  Captured piece, if any
+</ResponseField>
+
+**Example:**
+```rust
+use lemonate::Board;
+
+let board = Board::starting_position();
+let moves = board.generate_legal_moves();
+
+for mv in moves {
+    println!("Move {} to {}, piece: {:?}",
+        mv.from.to_algebraic(),
+        mv.to.to_algebraic(),
+        mv.piece.piece_type
+    );
+}
+```
+
+## MoveType
+
+Classification of move types.
+
+```rust
+pub enum MoveType {
+    Normal,
+    Capture,
+    EnPassant,
+    Castle,
+    Promotion(PieceType),
+}
+```
+
+**Variants:**
+
+- `Normal` - Regular move
+- `Capture` - Capturing move
+- `EnPassant` - En passant capture
+- `Castle` - Castling move (kingside or queenside)
+- `Promotion(PieceType)` - Pawn promotion (Queen, Rook, Bishop, or Knight)
+
+**Example:**
+```rust
+use lemonate::{Board, board::MoveType};
+
+let board = Board::starting_position();
+let moves = board.generate_legal_moves();
+
+for mv in moves {
+    match mv.move_type {
+        MoveType::Normal => println!("Normal move"),
+        MoveType::Capture => println!("Capture"),
+        MoveType::EnPassant => println!("En passant!"),
+        MoveType::Castle => println!("Castling!"),
+        MoveType::Promotion(piece) => println!("Promotion to {:?}", piece),
+    }
+}
+```
+
+## CastlingRights
+
+Tracks castling availability for both sides.
+
+```rust
+pub struct CastlingRights {
+    pub white_kingside: bool,
+    pub white_queenside: bool,
+    pub black_kingside: bool,
+    pub black_queenside: bool,
+}
+```
+
+### Constructors
+
+#### all()
+
+Creates castling rights with all castling available.
+
+```rust
+pub const fn all() -> Self
+```
+
+#### none()
+
+Creates castling rights with no castling available.
+
+```rust
+pub const fn none() -> Self
+```
+
+#### from_fen()
+
+Parses castling rights from FEN notation.
+
+```rust
+pub fn from_fen(fen: &str) -> Result<Self, FenError>
+```
+
+<ParamField path="fen" type="&str" required>
+  FEN castling string (e.g., "KQkq", "Kq", "-")
+</ParamField>
+
+**Returns:** `Result<CastlingRights, FenError>`
+
+**Example:**
+```rust
+use lemonate::CastlingRights;
+
+let rights = CastlingRights::from_fen("KQkq").unwrap();
+assert!(rights.white_kingside());
+assert!(rights.white_queenside());
+assert!(rights.black_kingside());
+assert!(rights.black_queenside());
+
+let rights = CastlingRights::from_fen("Kq").unwrap();
+assert!(rights.white_kingside());
+assert!(!rights.white_queenside());
+assert!(!rights.black_kingside());
+assert!(rights.black_queenside());
+
+let rights = CastlingRights::from_fen("-").unwrap();
+assert!(!rights.white_kingside());
+assert!(!rights.black_kingside());
+```
+
+### Methods
+
+#### white_kingside()
+
+Returns whether white can castle kingside.
+
+```rust
+pub const fn white_kingside(&self) -> bool
+```
+
+#### white_queenside()
+
+Returns whether white can castle queenside.
+
+```rust
+pub const fn white_queenside(&self) -> bool
+```
+
+#### black_kingside()
+
+Returns whether black can castle kingside.
+
+```rust
+pub const fn black_kingside(&self) -> bool
+```
+
+#### black_queenside()
+
+Returns whether black can castle queenside.
+
+```rust
+pub const fn black_queenside(&self) -> bool
+```
+
+## Complete Example
+
+Using all the core types together:
+
+```rust
+use lemonate::{Board, Color, PieceType, Square};
+
+let mut board = Board::starting_position();
+
+// Get a square
+let e2 = Square::from_algebraic("e2").unwrap();
+
+// Check what piece is there
+if let Some(piece) = board.piece_at(e2) {
+    println!("Piece at e2: {:?} {:?}", piece.color, piece.piece_type);
+}
+
+// Generate and make a move
+let moves = board.generate_legal_moves();
+if let Some(mv) = moves.iter().find(|m| m.from == e2) {
+    println!("Moving from {} to {}",
+        mv.from.to_algebraic(),
+        mv.to.to_algebraic()
+    );
+    board.make_move(*mv);
+}
+
+// Check castling rights
+let rights = board.castling_rights();
+if rights.white_kingside() {
+    println!("White can still castle kingside");
+}
+
+// Check whose turn it is
+match board.side_to_move() {
+    Color::White => println!("White to move"),
+    Color::Black => println!("Black to move"),
+}
+```
